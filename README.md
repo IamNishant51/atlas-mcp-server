@@ -3,9 +3,11 @@
 [![npm](https://img.shields.io/npm/v/atlas-pipeline-mcp)](https://www.npmjs.com/package/atlas-pipeline-mcp)
 [![license](https://img.shields.io/npm/l/atlas-pipeline-mcp)](LICENSE)
 
-Atlas is an [MCP](https://modelcontextprotocol.io) server that gives AI coding assistants 38 tools for working on a codebase: reviewing code, debugging errors, searching a project, generating tests, planning tasks and so on. It runs locally over stdio and works with Cursor, VS Code, Claude Desktop, Claude Code, Windsurf and other MCP clients.
+Code review, security checks, dependency audits and debugging inside your AI editor. Atlas is an [MCP](https://modelcontextprotocol.io) server with 38 tools that runs locally in Cursor, VS Code, Claude Desktop, Claude Code, Windsurf and other MCP clients.
 
-It can use your editor's own model, Ollama, OpenAI or Anthropic. Most tools also run without a model, using static analysis and templates.
+- **No API key needed.** Atlas uses your editor's own model if the editor allows it. Most tools also work with no model at all, using static analysis. Ollama, OpenAI and Anthropic are supported too.
+- **Small.** One 2.6 MB package with no dependencies to download.
+- **Real data.** Dependency checks use `npm audit` and your lockfile.
 
 > **Upgrade if you are on 1.0.28 or earlier.** Those versions have a command injection vulnerability in `atlas_bug_oracle` (GHSA-w3gh-28jp-2hmv).
 
@@ -16,6 +18,10 @@ You need Node.js 20 or newer. To add Atlas to every supported editor on your mac
 ```bash
 npx -y -p atlas-pipeline-mcp atlas-mcp-setup
 ```
+
+Or install it in Cursor with one click:
+
+[![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=atlas&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImF0bGFzLXBpcGVsaW5lLW1jcCJdfQ%3D%3D)
 
 Or add it yourself. There is nothing to install separately; your client starts Atlas through `npx`. The package has no dependencies to download.
 
