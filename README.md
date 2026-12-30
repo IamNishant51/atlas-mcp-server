@@ -17,7 +17,7 @@ You need Node.js 20 or newer. To add Atlas to every supported editor on your mac
 npx -y -p atlas-pipeline-mcp atlas-mcp-setup
 ```
 
-Or add it yourself. There is nothing to install separately; your client starts Atlas through `npx`.
+Or add it yourself. There is nothing to install separately; your client starts Atlas through `npx`. The package has no dependencies to download.
 
 **Cursor** (`~/.cursor/mcp.json`), **Windsurf** (`~/.codeium/windsurf/mcp_config.json`) and **Claude Desktop** (`claude_desktop_config.json`):
 

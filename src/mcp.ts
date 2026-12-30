@@ -28,7 +28,7 @@
  * @version 1.0.18
  */
 
-import 'dotenv/config';
+import './env.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {

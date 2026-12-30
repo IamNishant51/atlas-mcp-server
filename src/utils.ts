@@ -46,6 +46,9 @@ const isMcpMode = (() => {
          process.env['LOG_LEVEL'] === 'silent';
 })();
 
+/** Colored output for terminals. Not loaded in MCP mode. */
+const pretty = isMcpMode ? null : (await import('pino-pretty')).default;
+
 /** Singleton logger instance */
 let _loggerInstance: pino.Logger | null = null;
 
@@ -59,24 +62,18 @@ export function createLogger(level: string = 'info'): pino.Logger {
   if (_loggerInstance) return _loggerInstance;
   
   // In MCP mode, use silent or minimal logging to stderr
-  if (isMcpMode) {
+  if (!pretty) {
     _loggerInstance = pino({
       level: process.env['LOG_LEVEL'] ?? 'silent', 
     }, pino.destination(2));
     return _loggerInstance;
   }
   
-  _loggerInstance = pino({
-    level,
-    transport: {
-      target: 'pino-pretty',
-      options: {
-        colorize: true,
-        translateTime: 'SYS:standard',
-        ignore: 'pid,hostname',
-      },
-    },
-  });
+  _loggerInstance = pino({ level }, pretty({
+    colorize: true,
+    translateTime: 'SYS:standard',
+    ignore: 'pid,hostname',
+  }));
   
   return _loggerInstance;
 }

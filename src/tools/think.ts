@@ -211,6 +211,8 @@ export class AdvancedThinkingServer {
     this.cleanupTimer = setInterval(() => {
       this.cleanupStaleSessions();
     }, SESSION_TIMEOUT_MS / 2);
+    // Don't keep the server running after the client disconnects
+    this.cleanupTimer.unref();
   }
 
   /**
