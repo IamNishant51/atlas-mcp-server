@@ -430,7 +430,7 @@ ${options.codeAnalysis.functions.map(f => `- ${f.name}(${f.params.map(p => p.nam
     maxTokens: 4096,
   });
 
-  if (response.data) {
+  if (response.data?.documentedCode && response.data.documentation) {
     return response.data;
   }
 

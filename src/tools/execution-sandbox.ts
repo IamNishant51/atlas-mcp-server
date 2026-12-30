@@ -6,7 +6,7 @@ import * as os from 'os';
 
 export const executionSandboxTool = {
   name: 'atlas_execution_sandbox',
-  description: 'Safely executes code snippets in an isolated environment to test before suggesting. Supports JavaScript, TypeScript, Python with timeout and resource limits.',
+  description: 'Runs a JavaScript, TypeScript or Python snippet in a temporary directory with a timeout, and returns its output. Not a security sandbox: the code runs with the permissions of the current user.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -64,113 +64,128 @@ export async function handleExecutionSandbox(args: any) {
       executed: false,
       error: 'Execution failed',
       details: error.message,
-      recommendation: 'Code could not be executed safely. Review syntax and dependencies.'
+      recommendation: 'The code could not be run. Check the language and that its runtime is installed.'
     };
   }
 }
 
-async function executeCode(code: string, language: string, timeout: number, input: string) {
+/** Most output kept from each stream */
+const MAX_OUTPUT_CHARS = 100_000;
+
+/**
+ * Environment for the snippet. API keys and other secrets in the server's own
+ * environment are deliberately not passed on.
+ */
+function snippetEnv(): NodeJS.ProcessEnv {
+  const keep = ['PATH', 'Path', 'HOME', 'USERPROFILE', 'LANG', 'LC_ALL', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT', 'SystemRoot', 'PATHEXT'];
+  const env: NodeJS.ProcessEnv = { NODE_ENV: 'sandbox' };
+  for (const name of keep) {
+    if (process.env[name] !== undefined) env[name] = process.env[name];
+  }
+  return env;
+}
+
+/** Flags that let this version of Node run TypeScript directly */
+function typescriptFlags(): string[] {
+  for (const flag of ['--experimental-transform-types', '--experimental-strip-types']) {
+    if (process.allowedNodeEnvironmentFlags.has(flag)) return [flag, '--no-warnings'];
+  }
+  if ((process.features as { typescript?: unknown }).typescript) return [];
+  throw new Error('Running TypeScript needs Node.js 22.6 or newer');
+}
+
+interface ExecutionResult {
+  success: boolean;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  executionTime: number;
+  timedOut: boolean;
+}
+
+async function executeCode(code: string, language: string, timeout: number, input: string): Promise<ExecutionResult> {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'atlas-sandbox-'));
-  const startTime = Date.now();
 
   try {
-    let command: string;
-    let args: string[];
-    let filename: string;
+    const run = async (command: string, extension: string, flags: string[] = []) => {
+      const filename = path.join(tempDir, `code.${extension}`);
+      await fs.writeFile(filename, code);
+      return runProcess(command, [...flags, filename], tempDir, timeout, input);
+    };
 
+    // Await here: the finally block deletes the directory the process runs in
     switch (language) {
       case 'javascript':
-        filename = path.join(tempDir, 'code.js');
-        await fs.writeFile(filename, code);
-        command = 'node';
-        args = [filename];
-        break;
-
+        return await run(process.execPath, 'js');
       case 'typescript':
-        filename = path.join(tempDir, 'code.ts');
-        await fs.writeFile(filename, code);
-        command = 'npx';
-        args = ['-y', 'ts-node', filename];
-        break;
-
+        return await run(process.execPath, 'ts', typescriptFlags());
       case 'python':
-        filename = path.join(tempDir, 'code.py');
-        await fs.writeFile(filename, code);
-        command = 'python';
-        args = [filename];
-        break;
-
+        try {
+          return await run(process.platform === 'win32' ? 'python' : 'python3', 'py');
+        } catch (error: any) {
+          if (error.code !== 'ENOENT') throw error;
+          return await run(process.platform === 'win32' ? 'py' : 'python', 'py');
+        }
       default:
         throw new Error(`Unsupported language: ${language}`);
     }
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
 
-    return new Promise<any>((resolve) => {
-      let stdout = '';
-      let stderr = '';
-      let timedOut = false;
+/** Run a process to completion. Rejects only if it could not be started. */
+function runProcess(
+  command: string,
+  args: string[],
+  cwd: string,
+  timeout: number,
+  input: string
+): Promise<ExecutionResult> {
+  return new Promise((resolve, reject) => {
+    const startTime = Date.now();
+    const isWindows = process.platform === 'win32';
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
 
-      const proc = spawn(command, args, {
-        cwd: tempDir,
-        timeout,
-        env: {
-          ...process.env,
-          NODE_ENV: 'sandbox'
-        }
-      });
+    // Its own process group, so a timeout also stops anything it started
+    const proc = spawn(command, args, { cwd, env: snippetEnv(), detached: !isWindows, windowsHide: true });
 
-      const timer = setTimeout(() => {
-        timedOut = true;
-        proc.kill();
-      }, timeout);
-
-      proc.stdout?.on('data', (data) => {
-        stdout += data.toString();
-      });
-
-      proc.stderr?.on('data', (data) => {
-        stderr += data.toString();
-      });
-
-      if (input) {
-        proc.stdin?.write(input);
-        proc.stdin?.end();
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        if (isWindows || !proc.pid) proc.kill('SIGKILL');
+        else process.kill(-proc.pid, 'SIGKILL');
+      } catch {
+        // Already exited
       }
+    }, timeout);
 
-      proc.on('close', (exitCode) => {
-        clearTimeout(timer);
-        const executionTime = Date.now() - startTime;
+    proc.stdout.on('data', data => { stdout = (stdout + data).slice(0, MAX_OUTPUT_CHARS); });
+    proc.stderr.on('data', data => { stderr = (stderr + data).slice(0, MAX_OUTPUT_CHARS); });
 
-        resolve({
-          success: exitCode === 0 && !timedOut,
-          exitCode: exitCode || 0,
-          stdout: stdout.trim(),
-          stderr: stderr.trim(),
-          executionTime,
-          timedOut
-        });
-      });
+    // Always close stdin, or a snippet that reads it would hang
+    proc.stdin.on('error', () => undefined);
+    proc.stdin.end(input);
 
-      proc.on('error', (error) => {
-        clearTimeout(timer);
-        resolve({
-          success: false,
-          exitCode: 1,
-          stdout: '',
-          stderr: error.message,
-          executionTime: Date.now() - startTime,
-          timedOut: false
-        });
-      });
+    proc.on('error', error => {
+      clearTimeout(timer);
+      reject(error);
     });
 
-  } finally {
-    // Cleanup
-    try {
-      await fs.rm(tempDir, { recursive: true, force: true });
-    } catch {
-      // Ignore cleanup errors
-    }
-  }
+    proc.on('close', exitCode => {
+      clearTimeout(timer);
+      resolve({
+        success: exitCode === 0 && !timedOut,
+        exitCode,
+        stdout: stdout.trim(),
+        stderr: stderr.trim(),
+        executionTime: Date.now() - startTime,
+        timedOut,
+      });
+    });
+  });
 }
 
 function checkExpectation(output: string, expectation: string): { matches: boolean; confidence: number } {
@@ -203,20 +218,20 @@ function checkExpectation(output: string, expectation: string): { matches: boole
 
 function generateRecommendation(result: any, expectation?: string): string {
   if (result.timedOut) {
-    return '⚠️ Code execution timed out. Check for infinite loops or expensive operations.';
+    return 'Code execution timed out. Check for infinite loops or expensive operations.';
   }
 
   if (!result.success) {
-    return '❌ Code failed to execute. Fix errors before using.';
+    return 'Code failed to execute. Fix errors before using.';
   }
 
   if (expectation) {
     const check = checkExpectation(result.stdout, expectation);
     if (!check.matches) {
-      return '⚠️ Output does not match expectation. Verify logic.';
+      return 'Output does not match expectation. Verify logic.';
     }
-    return `✅ Code executed successfully and meets expectations (${check.confidence}% confidence).`;
+    return `Code executed successfully and meets expectations (${check.confidence}% confidence).`;
   }
 
-  return '✅ Code executed successfully. Safe to use.';
+  return 'Code executed successfully.';
 }

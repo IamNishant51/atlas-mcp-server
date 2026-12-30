@@ -404,11 +404,11 @@ export async function benchmarkCompare(
  */
 export function printBenchmarkResults(results: BenchmarkResult[]): void {
   if (results.length === 0) {
-    console.log('\n📊 No benchmark results to display\n');
+    console.log('\nNo benchmark results to display\n');
     return;
   }
 
-  console.log('\n📊 Benchmark Results:\n');
+  console.log('\nBenchmark Results:\n');
   printBenchmarkTable(results);
   printRelativePerformance(results);
 }
@@ -450,7 +450,7 @@ function printRelativePerformance(results: BenchmarkResult[]): void {
   }
 
   const fastest = results[0]!;
-  console.log('🏆 Relative Performance:\n');
+  console.log('Relative Performance:\n');
   
   for (let i = 1; i < results.length; i++) {
     const result = results[i]!;
@@ -660,7 +660,7 @@ export class MockLLMProvider {
  * Example test suite demonstrating usage
  */
 export async function exampleTestSuite(): Promise<void> {
-  console.log('🧪 Running Example Test Suite...\n');
+  console.log('Running Example Test Suite...\n');
 
   // Test 1: Mock data generation
   const intent = mockIntentAnalysis({ confidence: 0.95 as any });
@@ -695,5 +695,5 @@ export async function exampleTestSuite(): Promise<void> {
     assertTrue(file.includes('test.txt'), 'File path should contain test.txt');
   });
 
-  console.log('✅ All tests passed!\n');
+  console.log('All tests passed!\n');
 }

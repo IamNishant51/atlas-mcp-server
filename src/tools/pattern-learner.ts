@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { getActiveProvider } from '../providers/llm-provider.js';
+import { getActiveProvider, isNoLLMMode, modelRequired } from '../providers/llm-provider.js';
 
 export const patternLearnerTool = {
   name: 'atlas_pattern_learner',
@@ -83,6 +83,7 @@ async function learnPatterns(projectPath: string, aspects: string[]) {
   const validSamples = samples.filter(Boolean);
 
   const provider = await getActiveProvider();
+  if (isNoLLMMode()) return modelRequired('atlas_pattern_learner');
   const prompt = `Analyze these code samples and identify consistent patterns.
 
 CODE SAMPLES:
@@ -143,6 +144,7 @@ async function applyPatterns(code: string, language: string, projectPath: string
   }
 
   const provider = await getActiveProvider();
+  if (isNoLLMMode()) return modelRequired('atlas_pattern_learner');
   const prompt = `Apply these learned patterns to make the code consistent with the project style.
 
 LEARNED PATTERNS:
@@ -188,6 +190,7 @@ async function suggestImprovements(code: string, language: string, projectPath: 
   }
 
   const provider = await getActiveProvider();
+  if (isNoLLMMode()) return modelRequired('atlas_pattern_learner');
   const prompt = `Compare this code against learned project patterns and suggest improvements.
 
 LEARNED PATTERNS:

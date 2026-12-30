@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { getActiveProvider } from '../providers/llm-provider.js';
+import { getActiveProvider, isNoLLMMode, modelRequired } from '../providers/llm-provider.js';
 
 export const selfValidatorTool = {
   name: 'atlas_self_validator',
@@ -37,6 +37,7 @@ export async function handleSelfValidator(args: any) {
 
   try {
     const provider = await getActiveProvider();
+    if (isNoLLMMode()) return modelRequired('atlas_self_validator');
     
     const prompt = `You are a code validation expert. Analyze the following code and provide a comprehensive validation report.
 

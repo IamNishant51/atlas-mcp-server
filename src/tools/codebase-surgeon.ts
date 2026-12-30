@@ -565,7 +565,7 @@ export async function performSurgery(request: SurgeryRequest): Promise<SurgeryRe
     
     // Warn about high-risk operations
     if (blastRadius.riskLevel === 'critical') {
-      warnings.push('⚠️ CRITICAL: This operation affects a large portion of the codebase');
+      warnings.push('CRITICAL: This operation affects a large portion of the codebase');
     }
     
     // Perform operation based on type

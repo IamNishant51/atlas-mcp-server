@@ -472,16 +472,16 @@ Each thought can: question previous steps, branch into alternatives, mark dead e
   },
   {
     name: 'atlas_dependencies',
-    description: 'Comprehensive dependency analysis: dependency graph, circular dependencies, unused packages, security vulnerabilities, license compliance, bundle size impact, and upgrade recommendations.',
+    description: 'Analyzes the npm dependencies of a project: dependency graph, circular and unused packages, licenses and installed size, known vulnerabilities (npm audit) and newer versions (npm outdated).',
     inputSchema: {
       type: 'object' as const,
       properties: {
         projectPath: { type: 'string', description: 'Path to project root' },
-        checkSecurity: { type: 'boolean', description: 'Check for vulnerabilities (default: true)' },
-        checkLicenses: { type: 'boolean', description: 'Check license compliance (default: true)' },
+        checkSecurity: { type: 'boolean', description: 'Check for known vulnerabilities with npm audit (default: true)' },
+        checkLicenses: { type: 'boolean', description: 'Report package licenses (default: true)' },
         findUnused: { type: 'boolean', description: 'Find unused dependencies (default: true)' },
-        analyzeBundleSize: { type: 'boolean', description: 'Analyze bundle size impact (default: true)' },
-        suggestUpgrades: { type: 'boolean', description: 'Suggest package upgrades (default: true)' },
+        analyzeBundleSize: { type: 'boolean', description: 'Report installed package sizes (default: true)' },
+        suggestUpgrades: { type: 'boolean', description: 'Check for newer versions with npm outdated (default: true)' },
       },
       required: ['projectPath'],
     },
@@ -511,7 +511,7 @@ Each thought can: question previous steps, branch into alternatives, mark dead e
   },
   {
     name: 'atlas_dashboard',
-    description: 'Generate beautiful HTML dashboard with live code metrics: complexity trends, test coverage, dependency graphs, security audit, performance hotspots, and git stats. Creates interactive visualizations.',
+    description: 'Writes an HTML dashboard of project metrics: code complexity, test coverage (from an existing coverage report), dependencies, known vulnerabilities, build output size and git activity.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -521,7 +521,7 @@ Each thought can: question previous steps, branch into alternatives, mark dead e
         includeCoverage: { type: 'boolean', description: 'Include coverage metrics' },
         includeDependencies: { type: 'boolean', description: 'Include dependency analysis' },
         includeSecurity: { type: 'boolean', description: 'Include security metrics' },
-        includePerformance: { type: 'boolean', description: 'Include performance metrics' },
+        includePerformance: { type: 'boolean', description: 'Include build output size' },
         includeGitStats: { type: 'boolean', description: 'Include git statistics' },
         title: { type: 'string', description: 'Dashboard title' },
         theme: { type: 'string', enum: ['light', 'dark', 'auto'], description: 'Dashboard theme' },
@@ -695,7 +695,7 @@ Each thought can: question previous steps, branch into alternatives, mark dead e
     },
   },
   // ========================================================================
-  // 🚀 NEXT-GENERATION REVOLUTIONARY TOOLS
+  // NEXT-GENERATION REVOLUTIONARY TOOLS
   // ========================================================================
   {
     name: 'atlas_codebase_surgeon',
@@ -1064,6 +1064,10 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
   const timer = createTimer();
   logger.info({ tool: name, args }, 'MCP tool invoked');
 
+  // Tools check for no-model mode synchronously, so detection must be finished.
+  // A failure here is reported by the tools that need the provider.
+  await getActiveProvider().catch(() => undefined);
+
   try {
     switch (name) {
       case 'atlas_intent': {
@@ -1262,9 +1266,11 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
           currentProvider: provider.type,
           currentModel: provider.model,
           fallbackMode,
-          message: fallbackMode 
-            ? 'Running in fallback mode (heuristics only).'
-            : 'LLM provider active and ready.',
+          message: fallbackMode
+            ? 'No model available. Tools use static analysis only.'
+            : provider.type === 'auto'
+              ? "Using the MCP client's own model."
+              : 'LLM provider active and ready.',
         };
       }
 
@@ -1409,8 +1415,8 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
             method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']),
             path: z.string(),
             description: z.string().optional(),
-            requestBody: z.record(z.any()).optional(),
-            responseBody: z.record(z.any()),
+            requestBody: z.record(z.string(), z.any()).optional(),
+            responseBody: z.record(z.string(), z.any()),
           })).parse(args['endpoints']),
           baseUrl: z.string().parse(args['baseUrl']),
           library: z.enum(['react-query', 'swr', 'axios', 'fetch', 'tanstack-query']).parse(args['library']),
@@ -1424,7 +1430,7 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
       }
 
       // ========================================================================
-      // 🚀 NEXT-GENERATION REVOLUTIONARY TOOL HANDLERS
+      // NEXT-GENERATION REVOLUTIONARY TOOL HANDLERS
       // ========================================================================
 
       case 'atlas_codebase_surgeon': {
@@ -1594,13 +1600,14 @@ async function main(): Promise<void> {
     }
   });
 
-  // Initialize provider before starting
-  try {
-    const provider = await getActiveProvider();
-    logger.info({ provider: provider.type, model: provider.model }, 'LLM provider initialized');
-  } catch (error) {
-    logger.warn({ error }, 'No LLM provider available - some tools may fail');
-  }
+  // Detect the model once the client is connected, because whether the client
+  // offers its own model (sampling) is part of the handshake
+  server.oninitialized = () => {
+    getActiveProvider().then(
+      provider => logger.info({ provider: provider.type, model: provider.model }, 'LLM provider initialized'),
+      error => logger.warn({ error }, 'Configured LLM provider is not available')
+    );
+  };
 
   // Start the server with stdio transport
   const transport = new StdioServerTransport();

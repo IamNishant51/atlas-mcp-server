@@ -367,10 +367,10 @@ SUGGESTIONS:
 
   // Add metrics comparison to suggestions
   if (afterMetrics.cyclomaticComplexity < beforeMetrics.cyclomaticComplexity) {
-    suggestions.unshift(`✅ Complexity reduced from ${beforeMetrics.cyclomaticComplexity} to ${afterMetrics.cyclomaticComplexity}`);
+    suggestions.unshift(`Complexity reduced from ${beforeMetrics.cyclomaticComplexity} to ${afterMetrics.cyclomaticComplexity}`);
   }
   if (afterMetrics.maintainabilityIndex > beforeMetrics.maintainabilityIndex) {
-    suggestions.unshift(`✅ Maintainability improved from ${beforeMetrics.maintainabilityIndex} to ${afterMetrics.maintainabilityIndex}`);
+    suggestions.unshift(`Maintainability improved from ${beforeMetrics.maintainabilityIndex} to ${afterMetrics.maintainabilityIndex}`);
   }
 
   const executionTimeMs = timer.elapsed();
