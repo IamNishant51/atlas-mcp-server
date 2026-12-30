@@ -337,6 +337,7 @@ export async function reviewCode(options: CodeReviewOptions): Promise<CodeReview
     framework,
     teamStandards,
     pullRequestContext,
+    changedFiles = [],
   } = CodeReviewOptionsSchema.parse(options);
 
   logger.info({ language, filePath }, 'Starting code review');
@@ -367,6 +368,7 @@ ${code}
 ${filePath ? `- File: ${filePath}` : ''}
 ${framework ? `- Framework: ${framework}` : ''}
 ${pullRequestContext ? `- PR Context: ${pullRequestContext}` : ''}
+${changedFiles.length > 0 ? `- Files changed in this PR: ${changedFiles.join(', ')}` : ''}
 ${teamStandards ? `- Team Standards:\n${teamStandards}` : ''}
 
 **Metrics:**

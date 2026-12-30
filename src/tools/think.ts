@@ -56,8 +56,6 @@ export interface ThoughtInput {
   nextThoughtNeeded: boolean;
   
   // Revision capabilities
-  isRevision?: boolean;
-  revisesThought?: number;
   
   // Branching capabilities
   branchFromThought?: number;
@@ -71,11 +69,9 @@ export interface ThoughtInput {
   verificationResult?: 'confirmed' | 'refuted' | 'partial' | 'inconclusive';
   isDeadEnd?: boolean;
   keyInsight?: string;
-  needsMoreThoughts?: boolean;
   
   // Context
   problemContext?: string;
-  constraints?: string[];
 }
 
 export type ThoughtType = 

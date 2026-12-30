@@ -3,42 +3,6 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { getActiveProvider, isNoLLMMode, modelRequired } from '../providers/llm-provider.js';
 
-export const patternLearnerTool = {
-  name: 'atlas_pattern_learner',
-  description: 'Learns and adapts to coding patterns, style preferences, and architectural choices from the codebase. Provides style-consistent suggestions.',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      action: {
-        type: 'string',
-        enum: ['learn', 'apply', 'suggest', 'report'],
-        description: 'Action: learn patterns, apply to new code, suggest improvements, or report findings'
-      },
-      projectPath: {
-        type: 'string',
-        description: 'Path to project root directory'
-      },
-      code: {
-        type: 'string',
-        description: 'Code to analyze or apply patterns to'
-      },
-      language: {
-        type: 'string',
-        description: 'Programming language'
-      },
-      aspects: {
-        type: 'array',
-        items: {
-          type: 'string',
-          enum: ['naming', 'formatting', 'error-handling', 'async-patterns', 'architecture', 'testing']
-        },
-        description: 'Aspects to learn/analyze'
-      }
-    },
-    required: ['action']
-  }
-};
-
 export async function handlePatternLearner(args: any) {
   const { action, projectPath, code, language = 'typescript', aspects = ['naming', 'formatting', 'error-handling', 'async-patterns'] } = args;
 

@@ -75,7 +75,6 @@ export interface PerformanceRequest {
   framework: 'react' | 'vue' | 'angular' | 'svelte' | 'next' | 'nuxt';
   analysisType?: 'full' | 'render' | 'bundle' | 'network' | 'quick';
   includeFixedCode?: boolean;
-  targetMetrics?: string[];
 }
 
 // ============================================================================
@@ -86,8 +85,7 @@ export const PerformanceRequestSchema = z.object({
   code: z.string().min(1, 'Code is required'),
   framework: z.enum(['react', 'vue', 'angular', 'svelte', 'next', 'nuxt']),
   analysisType: z.enum(['full', 'render', 'bundle', 'network', 'quick']).optional().default('full'),
-  includeFixedCode: z.boolean().optional().default(true),
-  targetMetrics: z.array(z.string()).optional()
+  includeFixedCode: z.boolean().optional().default(true)
 });
 
 // ============================================================================
@@ -205,6 +203,16 @@ export async function analyzePerformance(request: PerformanceRequest): Promise<P
       issues.push(...aiAnalysis.additionalIssues);
     }
   }
+
+  // Keep the kinds of issue that were asked for
+  const wanted = {
+    full: () => true,
+    render: (issue: PerformanceIssue) => ['render', 'memory', 'animation'].includes(issue.category),
+    bundle: (issue: PerformanceIssue) => issue.category === 'bundle',
+    network: (issue: PerformanceIssue) => ['network', 'images', 'fonts'].includes(issue.category),
+    quick: (issue: PerformanceIssue) => issue.severity === 'critical' || issue.severity === 'high',
+  }[validated.analysisType];
+  issues.splice(0, issues.length, ...issues.filter(wanted));
 
   // Generate bundle analysis
   const bundleAnalysis = generateBundleAnalysis(validated.code);

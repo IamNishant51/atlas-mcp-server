@@ -33,7 +33,6 @@ export interface TechDebtRequest {
   projectPath: string;
   teamSize?: number;
   hourlyRate?: number; // Developer hourly rate
-  sprintLength?: number; // Days per sprint
   targetFiles?: string[];
   includeProjections?: boolean;
 }
@@ -69,6 +68,7 @@ export interface TechDebtReport {
   totalDebtCost: number;
   totalDebtHours: number;
   debtItems: TechDebtItem[];
+  totalItems: number;
   priorityQueue: TechDebtItem[];
   categories: CategoryBreakdown[];
   projections?: DebtProjection;
@@ -433,6 +433,9 @@ function generateRecommendations(
 // Main Quantifier Function
 // ============================================================================
 
+/** Most debt items returned */
+const MAX_ITEMS = 50;
+
 /**
  * Quantify technical debt in monetary terms
  */
@@ -536,7 +539,9 @@ export async function quantifyTechDebt(request: TechDebtRequest): Promise<TechDe
   return {
     totalDebtCost: Math.round(totalDebtCost),
     totalDebtHours: Math.round(totalDebtHours),
-    debtItems: allItems,
+    // The most worthwhile items only: thousands of them would fill the client's context
+    debtItems: [...allItems].sort((a, b) => b.roi - a.roi).slice(0, MAX_ITEMS),
+    totalItems: allItems.length,
     priorityQueue: priorityQueue.slice(0, 20),
     categories,
     projections,

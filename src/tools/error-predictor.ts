@@ -1,37 +1,6 @@
 import { z } from 'zod';
 import { getActiveProvider, isNoLLMMode, modelRequired } from '../providers/llm-provider.js';
 
-export const errorPredictorTool = {
-  name: 'atlas_error_predictor',
-  description: 'Predicts potential runtime errors, edge cases, and failure scenarios before code execution. Analyzes code for null refs, type mismatches, race conditions, and more.',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      code: {
-        type: 'string',
-        description: 'Code to analyze for potential errors'
-      },
-      language: {
-        type: 'string',
-        description: 'Programming language'
-      },
-      context: {
-        type: 'string',
-        description: 'Context about how this code will be used'
-      },
-      checkFor: {
-        type: 'array',
-        items: {
-          type: 'string',
-          enum: ['null-refs', 'type-errors', 'race-conditions', 'edge-cases', 'runtime-errors', 'async-issues']
-        },
-        description: 'Specific error types to check for (default: all)'
-      }
-    },
-    required: ['code']
-  }
-};
-
 export async function handleErrorPredictor(args: any) {
   const { code, language = 'typescript', context = '', checkFor = ['null-refs', 'type-errors', 'race-conditions', 'edge-cases', 'runtime-errors', 'async-issues'] } = args;
 

@@ -25,6 +25,10 @@ import type { PipelineError, StageName, StageResult } from './types.js';
 // Constants
 // ============================================================================
 
+/** Set by scripts/build.mjs from package.json */
+declare const ATLAS_VERSION: string | undefined;
+export const VERSION = typeof ATLAS_VERSION === 'string' ? ATLAS_VERSION : 'dev';
+
 /** Maximum safe integer for performance tracking */
 const MAX_DURATION_MS = Number.MAX_SAFE_INTEGER;
 

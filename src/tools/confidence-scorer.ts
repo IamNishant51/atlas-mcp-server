@@ -1,38 +1,6 @@
 import { z } from 'zod';
 import { getActiveProvider, isNoLLMMode, modelRequired } from '../providers/llm-provider.js';
 
-export const confidenceScorerTool = {
-  name: 'atlas_confidence_scorer',
-  description: 'Provides confidence scoring for code suggestions, solutions, and responses. Helps understand reliability and certainty of recommendations.',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      suggestion: {
-        type: 'string',
-        description: 'The code, solution, or suggestion to score'
-      },
-      context: {
-        type: 'string',
-        description: 'Context about the problem being solved'
-      },
-      language: {
-        type: 'string',
-        description: 'Programming language'
-      },
-      verificationData: {
-        type: 'object',
-        description: 'Optional data from validation or testing',
-        properties: {
-          testsPassed: { type: 'boolean' },
-          validationScore: { type: 'number' },
-          executionSuccessful: { type: 'boolean' }
-        }
-      }
-    },
-    required: ['suggestion']
-  }
-};
-
 export async function handleConfidenceScorer(args: any) {
   const { suggestion, context = '', language = 'unknown', verificationData } = args;
 

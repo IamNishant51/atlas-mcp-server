@@ -1,6 +1,6 @@
 {
   "name": "atlas-pipeline-mcp",
-  "version": "1.0.34",
+  "version": "1.0.35",
   "mcpName": "io.github.IamNishant51/atlas-pipeline",
   "description": "MCP server for code review, security checks, dependency audits and debugging in Cursor, VS Code, Claude and Windsurf. 38 tools, no API key needed.",
   "main": "dist/server.js",

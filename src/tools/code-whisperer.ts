@@ -33,22 +33,16 @@ import * as path from 'path';
 export interface WhisperRequest {
   projectPath: string;
   currentFile: string;
-  cursorPosition: { line: number; column: number };
   prefix: string; // Code before cursor
   suffix?: string; // Code after cursor
   intent?: string; // Natural language description of what user wants
   mode: 'complete' | 'generate' | 'transform' | 'explain' | 'fix';
   context?: {
-    openFiles?: string[];
-    recentEdits?: string[];
     errorMessages?: string[];
-    testContext?: string;
   };
   options?: {
-    maxSuggestions?: number;
     creativityLevel?: 'conservative' | 'balanced' | 'creative';
     includeExplanation?: boolean;
-    respectExistingStyle?: boolean;
   };
 }
 
@@ -384,8 +378,17 @@ async function generateAICompletion(
 
 Respond with ONLY the code to complete, no explanations unless specifically asked.`;
 
-    const prompt = `Complete the following code. The user intent is: "${detectedIntent}"
+    const task = {
+      complete: 'Complete the code at the cursor.',
+      generate: 'Write new code at the cursor.',
+      transform: 'Rewrite the code before the cursor as the user asks.',
+      explain: 'Explain the code before the cursor in short code comments.',
+      fix: 'Correct the code before the cursor.',
+    }[request.mode];
+    const errors = request.context?.errorMessages ?? [];
 
+    const prompt = `${task} The user intent is: "${detectedIntent}"
+${errors.length > 0 ? `\n### Errors to fix:\n${errors.join('\n')}\n` : ''}
 ### Current Code Context:
 \`\`\`
 ${request.prefix}
@@ -550,7 +553,6 @@ export async function whisperCode(request: WhisperRequest): Promise<WhisperResul
   
   logger.info({
     mode: request.mode,
-    cursorPosition: request.cursorPosition,
   }, 'Code Whisperer invoked');
   
   // Analyze codebase

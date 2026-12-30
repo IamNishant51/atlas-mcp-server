@@ -35,8 +35,6 @@ export interface MergeResolverRequest {
   conflictedFiles?: string[];
   autoResolve?: boolean;
   confidenceThreshold?: number; // 0-1, min confidence for auto-resolution
-  preserveBothWhenUnsure?: boolean;
-  generateTests?: boolean;
 }
 
 export interface ConflictInfo {
@@ -118,58 +116,62 @@ export interface ConflictResolutionChange {
 // ============================================================================
 
 /**
- * Parse git conflict markers
+ * Parse git conflict markers. Line numbers are zero-based and include the markers.
  */
-function parseConflictMarkers(content: string, filePath: string): Conflict[] {
+export function parseConflictMarkers(content: string, filePath: string): Conflict[] {
   const conflicts: Conflict[] = [];
-  const lines = content.split('\n');
-  
-  let inConflict = false;
-  let conflictStart = -1;
-  let separatorLine = -1;
-  let oursLines: string[] = [];
-  let theirsLines: string[] = [];
-  let conflictId = 0;
-  
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line) continue;
-    
+  let section: 'none' | 'ours' | 'base' | 'theirs' = 'none';
+  let start = 0;
+  let ours: string[] = [];
+  let base: string[] = [];
+  let theirs: string[] = [];
+
+  content.split('\n').forEach((line, i) => {
     if (line.startsWith('<<<<<<<')) {
-      inConflict = true;
-      conflictStart = i;
-      oursLines = [];
-      theirsLines = [];
-    } else if (line.startsWith('=======') && inConflict) {
-      separatorLine = i;
-    } else if (line.startsWith('>>>>>>>') && inConflict) {
-      // End of conflict
-      const oursCode = oursLines.join('\n');
-      const theirsCode = theirsLines.join('\n');
-      
-      const conflictType = detectConflictType(oursCode, theirsCode);
-      
+      section = 'ours';
+      start = i;
+      ours = [];
+      base = [];
+      theirs = [];
+    } else if (section === 'ours' && line.startsWith('|||||||')) {
+      section = 'base'; // Common ancestor, present with merge.conflictStyle=diff3
+    } else if ((section === 'ours' || section === 'base') && line.startsWith('=======')) {
+      section = 'theirs';
+    } else if (section === 'theirs' && line.startsWith('>>>>>>>')) {
+      const oursCode = ours.join('\n');
+      const theirsCode = theirs.join('\n');
       conflicts.push({
-        id: `${path.basename(filePath)}-conflict-${conflictId++}`,
-        lineRange: { start: conflictStart, end: i },
+        id: `${path.basename(filePath)}-conflict-${conflicts.length}`,
+        lineRange: { start, end: i },
         oursCode,
         theirsCode,
-        conflictType,
+        baseCode: base.length > 0 ? base.join('\n') : undefined,
+        conflictType: detectConflictType(oursCode, theirsCode),
       });
-      
-      inConflict = false;
-      conflictStart = -1;
-      separatorLine = -1;
-    } else if (inConflict) {
-      if (separatorLine === -1) {
-        oursLines.push(line);
-      } else {
-        theirsLines.push(line);
-      }
+      section = 'none';
+    } else if (section === 'ours') {
+      ours.push(line);
+    } else if (section === 'base') {
+      base.push(line);
+    } else if (section === 'theirs') {
+      theirs.push(line);
     }
-  }
-  
+  });
+
   return conflicts;
+}
+
+/**
+ * Replace the given conflicts, markers included, and leave every other line as it is
+ */
+export function applyResolutions(content: string, resolved: { conflict: Conflict; code: string }[]): string {
+  const lines = content.split('\n');
+  // From the last to the first, so earlier line numbers stay valid
+  for (const { conflict, code } of [...resolved].sort((x, y) => y.conflict.lineRange.start - x.conflict.lineRange.start)) {
+    const { start, end } = conflict.lineRange;
+    lines.splice(start, end - start + 1, ...(code === '' ? [] : code.split('\n')));
+  }
+  return lines.join('\n');
 }
 
 /**
@@ -252,6 +254,7 @@ ${conflict.oursCode}
 ${conflict.theirsCode}
 \`\`\`
 
+${conflict.baseCode !== undefined ? `### BASE (common ancestor):\n\`\`\`\n${conflict.baseCode}\n\`\`\`\n` : ''}
 ### Context:
 ${context}
 
@@ -284,6 +287,11 @@ Respond with:
     const explanationMatch = text.match(/EXPLANATION:\s*([\s\S]*?)(?=WARNINGS:|$)/);
     const warningsMatch = text.match(/WARNINGS:\s*([\s\S]*?)$/);
     
+    if (!resolutionMatch?.[1] || !confidenceMatch?.[1]) {
+      logger.warn('Model reply had no resolution, using heuristic');
+      return resolveConflictHeuristic(conflict);
+    }
+
     const code = resolutionMatch?.[1] ? resolutionMatch[1].trim().replace(/^```[\w]*\n?|```$/g, '') : conflict.oursCode;
     const strategy = (strategyMatch?.[1] as ResolutionStrategy) || 'ai-synthesized';
     const confidence = confidenceMatch?.[1] ? parseFloat(confidenceMatch[1]) : 0.5;
@@ -400,7 +408,11 @@ export async function resolveMergeConflicts(request: MergeResolverRequest): Prom
   let conflictedFiles: string[] = [];
   
   if (request.conflictedFiles) {
-    conflictedFiles = request.conflictedFiles;
+    // Only files inside the project, so a path cannot escape it through ".."
+    const root = path.resolve(request.projectPath);
+    conflictedFiles = request.conflictedFiles
+      .map(file => path.relative(root, path.resolve(root, file)))
+      .filter(file => file !== '' && !file.startsWith('..') && !path.isAbsolute(file));
   } else {
     try {
       // No shell: run git with argv only, so the project path can never be
@@ -435,8 +447,7 @@ export async function resolveMergeConflicts(request: MergeResolverRequest): Prom
       
       // Resolve each conflict
       const changes: ConflictResolutionChange[] = [];
-      let resolvedCount = 0;
-      let resolvedContent = content;
+      const accepted: { conflict: Conflict; code: string }[] = [];
       
       for (const conflict of conflicts) {
         const resolution = await resolveConflictWithAI(conflict, context);
@@ -445,25 +456,17 @@ export async function resolveMergeConflicts(request: MergeResolverRequest): Prom
         confidences.push(resolution.confidence);
         
         const shouldAutoResolve = request.autoResolve &&
-                                 resolution.confidence >= (request.confidenceThreshold || 0.7) &&
+                                 resolution.confidence >= (request.confidenceThreshold ?? 0.7) &&
                                  !resolution.requiresReview;
         
         if (shouldAutoResolve) {
-          // Apply resolution
-          const conflictBlock = resolvedContent.substring(
-            resolvedContent.indexOf('<<<<<<< '),
-            resolvedContent.indexOf('>>>>>>>', resolvedContent.indexOf('<<<<<<< ')) + 15
-          );
-          
-          resolvedContent = resolvedContent.replace(conflictBlock, resolution.code);
-          
+          accepted.push({ conflict, code: resolution.code });
           changes.push({
             conflictId: conflict.id,
             resolution,
             applied: true,
           });
           
-          resolvedCount++;
           autoResolved++;
         } else {
           changes.push({
@@ -477,6 +480,9 @@ export async function resolveMergeConflicts(request: MergeResolverRequest): Prom
         }
       }
       
+      const resolvedCount = accepted.length;
+      const resolvedContent = applyResolutions(content, accepted);
+
       resolvedFiles.push({
         filePath: file,
         originalConflicts: conflicts.length,
@@ -486,7 +492,7 @@ export async function resolveMergeConflicts(request: MergeResolverRequest): Prom
       });
       
       // Write resolved content if requested
-      if (request.autoResolve && resolvedCount > 0 && resolvedContent !== content) {
+      if (resolvedCount > 0) {
         await fs.writeFile(filePath, resolvedContent, 'utf-8');
       }
       
@@ -512,10 +518,6 @@ export async function resolveMergeConflicts(request: MergeResolverRequest): Prom
   
   if (avgConfidence < 0.5) {
     recommendations.push('Low average confidence - extensive testing recommended');
-  }
-  
-  if (request.generateTests && autoResolved > 0) {
-    recommendations.push('Run test suite to verify auto-resolved conflicts');
   }
   
   return {

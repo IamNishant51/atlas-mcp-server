@@ -6,6 +6,7 @@ import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { build } from 'esbuild';
 
+const { version } = JSON.parse(await readFile('package.json', 'utf-8'));
 const outdir = process.argv[2] ?? 'dist';
 await rm(outdir, { recursive: true, force: true });
 
@@ -13,6 +14,7 @@ const { metafile } = await build({
   entryPoints: ['src/mcp.ts', 'src/server.ts', 'src/setup.ts'],
   outdir,
   bundle: true,
+  define: { ATLAS_VERSION: JSON.stringify(version) },
   splitting: true,
   chunkNames: 'chunks/[name]-[hash]',
   platform: 'node',

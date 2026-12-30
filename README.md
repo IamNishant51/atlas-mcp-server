@@ -78,6 +78,7 @@ Atlas looks for a model in this order: Anthropic, OpenAI, Ollama, then your clie
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | OpenAI credentials and model |
 | `OPENAI_BASE_URL` | Use an OpenAI-compatible API instead |
 | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | Ollama address (default `http://localhost:11434`) and model. Without a model, Atlas uses the first one installed |
+| `ATLAS_TOOLS` | Which tools to load: `all` (default), `core`, or names separated by commas. See [Loading fewer tools](#loading-fewer-tools) |
 | `LOG_LEVEL` | Set to `info` or `debug` to log to stderr. Off by default |
 
 If you use Anthropic or OpenAI, set the model yourself rather than relying on the built-in default, which may be out of date. The code and prompts you pass to a tool are sent to whichever provider is active. Use Ollama or `LLM_PROVIDER=none` to keep them on your machine.
@@ -87,6 +88,18 @@ Without a model, results come from pattern matching and are more basic. The four
 ## Tools
 
 You don't normally call these by name. Ask for what you want ("review this file", "why does this stack trace happen") and the assistant picks a tool.
+
+### Loading fewer tools
+
+All 38 tools are loaded by default. A shorter list takes up less of the model's context and makes it easier for the assistant to pick the right tool. To load only the 12 most useful ones, add this to the server entry:
+
+```json
+"env": {
+  "ATLAS_TOOLS": "core"
+}
+```
+
+`core` is `atlas_review`, `atlas_security`, `atlas_debug`, `atlas_explain`, `atlas_test`, `atlas_refactor`, `atlas_dependencies`, `atlas_dashboard`, `atlas_semantic_search`, `atlas_git`, `atlas_bug_oracle` and `atlas_providers`. You can also name the tools you want, and add to the core set: `core,think,css_wizard`.
 
 ### Planning
 
@@ -131,7 +144,7 @@ You don't normally call these by name. Ask for what you want ("review this file"
 | --- | --- |
 | `atlas_refactor` | Suggests a refactored version of a piece of code |
 | `atlas_optimize` | Improves code based on critique feedback |
-| `atlas_codebase_surgeon` | Plans changes across files, such as renames and dead code removal |
+| `atlas_codebase_surgeon` | Plans changes across files, such as renames and dead code removal. It never edits files |
 | `atlas_code_whisperer` | Completes, generates or fixes code at a cursor position |
 | `atlas_test` | Generates tests for Jest, Vitest, Mocha or Pytest |
 | `atlas_docs` | Generates JSDoc, TSDoc, PyDoc, GoDoc or RustDoc comments |
@@ -141,7 +154,7 @@ You don't normally call these by name. Ask for what you want ("review this file"
 
 | Tool | What it does |
 | --- | --- |
-| `atlas_ui_ux_designer` | Generates component designs and code from a description |
+| `atlas_ui_ux_designer` | Suggests component designs with an implementation guide |
 | `atlas_performance_doctor` | Looks for re-render, bundle size and memory problems in components |
 | `atlas_css_wizard` | Finds specificity problems, extracts design tokens and converts between CSS approaches |
 | `atlas_animation_studio` | Generates animations for CSS, Framer Motion, GSAP, React Spring or Anime.js |
@@ -195,7 +208,7 @@ npm test
 npm run build
 ```
 
-Tools live in `src/tools`, and are registered in `src/mcp.ts`. Bug reports and pull requests are welcome on [GitHub](https://github.com/IamNishant51/atlas-mcp-server/issues).
+Tools live in `src/tools`. Their descriptions and inputs are in `src/tool-definitions.ts`, and `src/mcp.ts` connects the two. Bug reports and pull requests are welcome on [GitHub](https://github.com/IamNishant51/atlas-mcp-server/issues).
 
 ## License
 

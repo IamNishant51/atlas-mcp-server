@@ -38,6 +38,7 @@ test('the bundle has every tool, and includes the licenses of what it bundles', 
   const { tools } = await client.listTools();
   const review = await call('atlas_review', { code: 'eval(x)', language: 'javascript' }).finally(() => client.close());
   assert.equal(tools.length, 38);
+  assert.equal(client.getServerVersion()?.version, JSON.parse(await readFile('package.json', 'utf-8')).version);
   assert.ok('overallScore' in review);
   assert.deepEqual(errors, []);
   assert.match(await readFile(join(dist, 'THIRD_PARTY_LICENSES.txt'), 'utf-8'), /@modelcontextprotocol\/sdk/);

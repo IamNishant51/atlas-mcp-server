@@ -34,7 +34,6 @@ export interface BugOracleRequest {
   targetFiles?: string[];
   analysisDepth?: 'quick' | 'standard' | 'deep';
   includeGitHistory?: boolean;
-  timeRange?: { startDate: string; endDate: string };
   customPatterns?: BugPattern[];
 }
 

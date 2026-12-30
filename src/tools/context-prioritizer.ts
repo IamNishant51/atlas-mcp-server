@@ -3,37 +3,6 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { getActiveProvider, isNoLLMMode } from '../providers/llm-provider.js';
 
-export const contextPrioritizerTool = {
-  name: 'atlas_context_prioritizer',
-  description: 'Automatically determines what files, functions, and context matter most for a given task. Provides relevance scoring and suggests optimal context to include.',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      task: {
-        type: 'string',
-        description: 'Description of the task or problem'
-      },
-      projectPath: {
-        type: 'string',
-        description: 'Path to project root'
-      },
-      currentFile: {
-        type: 'string',
-        description: 'Current file being worked on'
-      },
-      maxFiles: {
-        type: 'number',
-        description: 'Maximum number of files to include (default: 10)'
-      },
-      includeTests: {
-        type: 'boolean',
-        description: 'Whether to include test files in priority scoring'
-      }
-    },
-    required: ['task', 'projectPath']
-  }
-};
-
 export async function handleContextPrioritizer(args: any) {
   const { task, projectPath, currentFile, maxFiles = 10, includeTests = true } = args;
 
