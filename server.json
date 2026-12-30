@@ -1,17 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.IamNishant51/atlas-pipeline",
-  "description": "7-stage AI pipeline MCP server: Intent→Context→Git→Decompose→Variants→Critique→Optimize",
+  "title": "Atlas",
+  "description": "Code review, security checks, dependency audits and debugging for AI editors. No API key needed.",
   "repository": {
     "url": "https://github.com/IamNishant51/atlas-mcp-server",
     "source": "github"
   },
-  "version": "1.0.16",
+  "version": "1.0.34",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "atlas-pipeline-mcp",
-      "version": "1.0.16",
+      "version": "1.0.34",
       "transport": {
         "type": "stdio"
       },

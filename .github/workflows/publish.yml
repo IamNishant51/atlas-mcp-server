@@ -1,7 +1,8 @@
 name: Publish to npm
 
 # Publishes when the version in package.json on main is not on npm yet.
-# Uses npm trusted publishing, so no npm token is stored in this repository.
+# Then lists that version in the official MCP Registry, which other directories
+# copy from. Both use GitHub's identity token, so no secrets are stored here.
 on:
   push:
     branches: [main]
@@ -42,3 +43,34 @@ jobs:
           npm run typecheck
           npm test
           npm publish
+
+  registry:
+    needs: publish
+    runs-on: ubuntu-latest
+    env:
+      # When upgrading, take the checksum from the release's checksums file
+      PUBLISHER_VERSION: v1.8.61
+      PUBLISHER_SHA256: 039c203f359a4546175ff29586e998707c988c74d8dc50e632259abf8dd82be5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check whether this version is already listed
+        id: check
+        run: |
+          version=$(node -p "require('./package.json').version")
+          name=$(node -p "encodeURIComponent(require('./package.json').mcpName)")
+          status=$(curl -s -o /dev/null -w '%{http_code}' "https://registry.modelcontextprotocol.io/v0/servers/$name/versions/$version")
+          echo "$version: MCP Registry returned $status"
+          case "$status" in
+            200) echo "publish=false" >> "$GITHUB_OUTPUT" ;;
+            404) echo "publish=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+      - if: steps.check.outputs.publish == 'true'
+        run: |
+          curl -fsSL -o publisher.tar.gz "https://github.com/modelcontextprotocol/registry/releases/download/$PUBLISHER_VERSION/mcp-publisher_linux_amd64.tar.gz"
+          echo "$PUBLISHER_SHA256  publisher.tar.gz" | sha256sum --check
+          tar xzf publisher.tar.gz mcp-publisher
+          # npm can take several minutes to list a new version
+          ./mcp-publisher wait-for-npm --timeout=30m server.json
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

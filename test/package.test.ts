@@ -86,3 +86,13 @@ test('the bundled HTTP server and setup command start', async () => {
     server.kill();
   }
 });
+
+test('the MCP Registry entry matches the package', async () => {
+  const pkg = JSON.parse(await readFile('package.json', 'utf-8'));
+  const entry = JSON.parse(await readFile('server.json', 'utf-8'));
+  assert.equal(entry.name, pkg.mcpName);
+  assert.equal(entry.version, pkg.version);
+  assert.equal(entry.packages[0].identifier, pkg.name);
+  assert.equal(entry.packages[0].version, pkg.version);
+  assert.ok(entry.description.length <= 100);
+});
