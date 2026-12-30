@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { getActiveProvider } from '../providers/llm-provider.js';
+import { getActiveProvider, isNoLLMMode, modelRequired } from '../providers/llm-provider.js';
 
 export const errorPredictorTool = {
   name: 'atlas_error_predictor',
@@ -37,6 +37,7 @@ export async function handleErrorPredictor(args: any) {
 
   try {
     const provider = await getActiveProvider();
+    if (isNoLLMMode()) return modelRequired('atlas_error_predictor');
 
     const prompt = `You are an expert error predictor. Analyze this code for potential runtime errors and failure scenarios.
 
@@ -100,7 +101,7 @@ function generateSummary(prediction: any): string {
   const highCount = prediction.predictions?.filter((p: any) => p.severity === 'high').length || 0;
 
   if (criticalCount > 0) {
-    return `⚠️ Found ${criticalCount} critical issue(s). Review before deployment.`;
+    return `Found ${criticalCount} critical issue(s). Review before deployment.`;
   } else if (highCount > 0) {
     return `Found ${highCount} high-risk issue(s). Address to improve reliability.`;
   } else if (prediction.riskScore > 50) {

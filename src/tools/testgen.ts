@@ -302,7 +302,7 @@ ${options.codeAnalysis.functions.map(f => `- ${f.name}(${f.params.join(', ')})`)
     maxTokens: 4096,
   });
 
-  if (response.data) {
+  if (response.data?.code && Array.isArray(response.data.testCases)) {
     return response.data;
   }
 

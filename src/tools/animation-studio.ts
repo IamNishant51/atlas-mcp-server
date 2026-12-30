@@ -68,7 +68,7 @@ export const AnimationRequestSchema = z.object({
   library: z.enum(['css', 'framer-motion', 'gsap', 'react-spring', 'anime-js']),
   framework: z.enum(['react', 'vue', 'svelte', 'vanilla']).optional().default('react'),
   includeReducedMotion: z.boolean().optional().default(true),
-  customParams: z.record(z.any()).optional()
+  customParams: z.record(z.string(), z.any()).optional()
 });
 
 // ============================================================================

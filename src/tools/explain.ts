@@ -390,7 +390,7 @@ ${options.focusArea ? `## Focus on: ${options.focusArea}` : ''}
     maxTokens: 4096,
   });
 
-  if (response.data) {
+  if (response.data?.summary) {
     return response.data;
   }
 

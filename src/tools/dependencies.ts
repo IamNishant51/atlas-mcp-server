@@ -18,7 +18,7 @@
 
 import { promises as fs } from 'fs';
 import { join, resolve } from 'path';
-import { getActiveProvider, isNoLLMMode } from '../providers/index.js';
+import { directorySize, npmAudit, npmOutdated } from '../common/npm-info.js';
 import { logger, createTimer } from '../utils.js';
 import { z } from 'zod';
 
@@ -193,45 +193,52 @@ async function readPackageLock(projectPath: string): Promise<any> {
  * Build dependency graph from package-lock.json
  */
 function buildDependencyGraph(packageLock: any): DependencyGraph {
+  const packages: Record<string, any> = packageLock?.packages ?? {};
   const nodes: DependencyNode[] = [];
   const edges: DependencyEdge[] = [];
+  const idOf = (path: string) =>
+    `${path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length)}@${packages[path].version}`;
+
+  // Find the copy of a package that Node would load from a given location
+  const resolveFrom = (from: string, name: string): string | undefined => {
+    for (let base = from; ; ) {
+      const candidate = base ? `${base}/node_modules/${name}` : `node_modules/${name}`;
+      if (packages[candidate]) return candidate;
+      if (!base) return undefined;
+      const parent = base.lastIndexOf('/node_modules/');
+      base = parent === -1 ? '' : base.slice(0, parent);
+    }
+  };
+
+  const root = packages[''] ?? {};
   const seen = new Set<string>();
-  
-  function traverse(name: string, version: string, depth: number, packages: any) {
-    const id = `${name}@${version}`;
-    
-    if (seen.has(id)) return;
-    seen.add(id);
-    
-    nodes.push({ id, name, version, depth });
-    
-    if (packages && packages[name]) {
-      const pkg = packages[name];
-      const deps = pkg.dependencies || {};
-      
-      for (const [depName, depVersion] of Object.entries(deps)) {
-        const depId = `${depName}@${depVersion}`;
-        edges.push({ from: id, to: depId });
-        traverse(depName, depVersion as string, depth + 1, packages);
+  let level = Object.keys({ ...root.dependencies, ...root.devDependencies })
+    .map(name => resolveFrom('', name))
+    .filter((path): path is string => path !== undefined);
+
+  // Breadth first, so depth is the shortest distance from the project
+  for (let depth = 0; level.length > 0; depth++) {
+    const next: string[] = [];
+    for (const path of level) {
+      if (seen.has(path)) continue;
+      seen.add(path);
+      const id = idOf(path);
+      nodes.push({ id, name: id.slice(0, id.lastIndexOf('@')), version: packages[path].version, depth });
+      for (const name of Object.keys({ ...packages[path].dependencies, ...packages[path].optionalDependencies })) {
+        const target = resolveFrom(path, name);
+        if (!target) continue;
+        edges.push({ from: id, to: idOf(target) });
+        next.push(target);
       }
     }
+    level = next;
   }
-  
-  if (packageLock?.packages) {
-    const rootDeps = packageLock.packages['']?.dependencies || {};
-    for (const [name, version] of Object.entries(rootDeps)) {
-      traverse(name, version as string, 0, packageLock.packages);
-    }
-  }
-  
-  // Detect circular dependencies
-  const circular = detectCircularDependencies(edges);
-  
+
   return {
     nodes,
     edges,
-    circularDependencies: circular,
-    maxDepth: Math.max(...nodes.map(n => n.depth), 0),
+    circularDependencies: detectCircularDependencies(edges),
+    maxDepth: nodes.reduce((max, n) => Math.max(max, n.depth), 0),
     totalNodes: nodes.length,
   };
 }
@@ -338,11 +345,10 @@ function createDependencyPatterns(dependencies: string[]): Map<string, RegExp[]>
   
   for (const dep of dependencies) {
     const escaped = dep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // import x from 'dep', import 'dep', import('dep'), require('dep'),
+    // export from 'dep', and the same for paths inside the package
     patterns.set(dep, [
-      new RegExp(`import .+ from ['"]${escaped}['"]`),
-      new RegExp(`import ['"]${escaped}['"]`),
-      new RegExp(`require\\(['"]${escaped}['"]\\)`),
-      new RegExp(`from ['"]${escaped}/`),
+      new RegExp(`(?:\\bfrom|\\bimport|\\bimport\\s*\\(|\\brequire\\s*\\()\\s*['"]${escaped}(?:/[^'"]*)?['"]`),
     ]);
   }
   
@@ -392,45 +398,18 @@ async function findSourceFiles(projectPath: string): Promise<string[]> {
   return files;
 }
 
-// ============================================================================
-// Mock Security & License Data (In production, use real APIs)
-// ============================================================================
-
 /**
- * Check for known vulnerabilities (mock - would use npm audit API)
+ * License of an installed package, from the lockfile or its package.json
  */
-async function checkVulnerabilities(name: string, version: string): Promise<Vulnerability[]> {
-  // In production: call npm audit API or Snyk API
-  // For now: return mock data for demonstration
-  
-  const knownVulnerable = ['lodash', 'moment', 'request'];
-  if (knownVulnerable.includes(name)) {
-    return [{
-      severity: 'medium',
-      title: `Known vulnerability in ${name}`,
-      description: 'Mock vulnerability for demonstration',
-      fixedIn: '999.0.0',
-      cve: 'CVE-2021-XXXXX',
-    }];
+async function getPackageLicense(projectPath: string, name: string, locked: any): Promise<string> {
+  if (typeof locked?.license === 'string') return locked.license;
+  try {
+    const pkg = JSON.parse(await fs.readFile(join(projectPath, 'node_modules', name, 'package.json'), 'utf-8'));
+    const license = pkg.license ?? pkg.licenses?.[0];
+    return (typeof license === 'object' ? license?.type : license) || 'Unknown';
+  } catch {
+    return 'Unknown';
   }
-  
-  return [];
-}
-
-/**
- * Get package license (mock - would fetch from npm registry)
- */
-async function getPackageLicense(name: string): Promise<string> {
-  // In production: fetch from npm registry
-  const commonLicenses: Record<string, string> = {
-    'express': 'MIT',
-    'react': 'MIT',
-    'vue': 'MIT',
-    'lodash': 'MIT',
-    'axios': 'MIT',
-  };
-  
-  return commonLicenses[name] || 'Unknown';
 }
 
 // ============================================================================
@@ -462,6 +441,15 @@ export async function analyzeDependencies(options: DependencyAnalysisOptions): P
   const pkg = await readPackageJson(projectPath);
   const packageLock = await readPackageLock(projectPath);
   
+  // These talk to the npm registry, so run them together
+  const [audit, outdated] = await Promise.all([
+    checkSecurity && packageLock ? npmAudit(projectPath) : null,
+    suggestUpgrades ? npmOutdated(projectPath) : null,
+  ]);
+  if (!packageLock) warnings.push('No package-lock.json found: the dependency graph and vulnerability check were skipped');
+  else if (checkSecurity && !audit) warnings.push('npm audit could not run, so vulnerabilities were not checked');
+  if (suggestUpgrades && !outdated) warnings.push('npm outdated could not run, so newer versions were not checked');
+
   const allDeps = {
     ...pkg.dependencies,
     ...pkg.devDependencies,
@@ -496,44 +484,85 @@ export async function analyzeDependencies(options: DependencyAnalysisOptions): P
   const dependencies: DependencyInfo[] = [];
   const devDependencies: DependencyInfo[] = [];
   
-  for (const [name, version] of Object.entries(pkg.dependencies)) {
-    const info = await analyzeSingleDependency(name, version, 'dependency', usedDeps, checkSecurity, checkLicenses);
-    dependencies.push(info);
-    
-    if (!info.isUsed) {
+  const analyze = async (name: string, range: string, type: 'dependency' | 'devDependency'): Promise<DependencyInfo> => {
+    const locked = packageLock?.packages?.[`node_modules/${name}`];
+    const vulnerable = audit?.find(entry => entry.name === name);
+    const latest = outdated?.[name]?.latest;
+    const currentVersion: string = locked?.version ?? range;
+    const majorsBehind = latest ? major(latest) - major(currentVersion) : 0;
+    return {
+      name,
+      currentVersion,
+      latestVersion: latest,
+      type,
+      size: analyzeBundleSize
+        ? (await directorySize(join(projectPath, 'node_modules', name), ['node_modules'])) ?? undefined
+        : undefined,
+      license: checkLicenses ? await getPackageLicense(projectPath, name, locked) : undefined,
+      isUsed: usedDeps.has(name),
+      directDependents: [],
+      transitiveCount: Object.keys(locked?.dependencies ?? {}).length,
+      vulnerabilities: vulnerable?.titles.map((title, i) => ({
+        severity: vulnerable.severity,
+        title,
+        description: vulnerable.urls[i] ?? title,
+        fixedIn: typeof vulnerable.fix === 'string' ? vulnerable.fix : undefined,
+      })) ?? [],
+      updateAvailable: outdated ? latest !== undefined && latest !== currentVersion : undefined,
+      majorVersionBehind: majorsBehind > 0 ? majorsBehind : undefined,
+    };
+  };
+
+  dependencies.push(...await Promise.all(
+    Object.entries(pkg.dependencies).map(([name, range]) => analyze(name, range, 'dependency'))
+  ));
+  devDependencies.push(...await Promise.all(
+    Object.entries(pkg.devDependencies).map(([name, range]) => analyze(name, range, 'devDependency'))
+  ));
+
+  // Dev dependencies are often command line tools that are never imported,
+  // so only production dependencies are reported as unused
+  const unused = dependencies.filter(d => !d.isUsed);
+  for (const { name } of unused) {
+    issues.push({
+      type: 'unused-dependency',
+      severity: 'low',
+      dependency: name,
+      description: `${name} is not imported anywhere in the codebase`,
+      solution: `Check that nothing else needs it, then remove it with: npm uninstall ${name}`,
+    });
+  }
+
+  for (const entry of audit ?? []) {
+    issues.push({
+      type: 'security-vulnerability',
+      severity: entry.severity,
+      dependency: entry.name,
+      description: [...entry.titles, ...entry.urls].join('; '),
+      solution: typeof entry.fix === 'string'
+        ? `Install ${entry.fix} (may be a breaking change)`
+        : entry.fix ? 'Run: npm audit fix' : 'No fix available',
+    });
+  }
+
+  for (const dep of [...dependencies, ...devDependencies]) {
+    if (dep.majorVersionBehind) {
       issues.push({
-        type: 'unused-dependency',
+        type: 'outdated-major',
         severity: 'low',
-        dependency: name,
-        description: `${name} is not imported anywhere in the codebase`,
-        solution: `Remove with: npm uninstall ${name}`,
+        dependency: dep.name,
+        description: `${dep.name} ${dep.currentVersion} is ${dep.majorVersionBehind} major version(s) behind ${dep.latestVersion}`,
+        solution: `Review the changelog, then run: npm install ${dep.name}@${dep.latestVersion}`,
       });
     }
-    
-    if (info.vulnerabilities && info.vulnerabilities.length > 0) {
-      for (const vuln of info.vulnerabilities) {
-        issues.push({
-          type: 'security-vulnerability',
-          severity: vuln.severity,
-          dependency: name,
-          description: vuln.description,
-          solution: vuln.fixedIn ? `Update to ${vuln.fixedIn}` : 'No fix available',
-        });
-      }
-    }
   }
-  
-  for (const [name, version] of Object.entries(pkg.devDependencies)) {
-    const info = await analyzeSingleDependency(name, version, 'devDependency', usedDeps, checkSecurity, checkLicenses);
-    devDependencies.push(info);
-  }
-  
+
   // Statistics
   const statistics: DependencyStatistics = {
     totalDependencies: dependencies.length + devDependencies.length,
-    directDependencies: dependencies.length,
-    transitiveDependencies: graph.totalNodes - (dependencies.length + devDependencies.length),
-    unusedCount: [...dependencies, ...devDependencies].filter(d => !d.isUsed).length,
+    directDependencies: dependencies.length + devDependencies.length,
+    transitiveDependencies: Math.max(0, graph.totalNodes - dependencies.length - devDependencies.length),
+    unusedCount: findUnused ? unused.length : 0,
     outdatedCount: [...dependencies, ...devDependencies].filter(d => d.updateAvailable).length,
     vulnerableCount: issues.filter(i => i.type === 'security-vulnerability').length,
     totalBundleSize: [...dependencies, ...devDependencies].reduce((sum, d) => sum + (d.size || 0), 0),
@@ -547,6 +576,10 @@ export async function analyzeDependencies(options: DependencyAnalysisOptions): P
     }
   }
   
+  if (graph.nodes.length > MAX_GRAPH_ITEMS || graph.edges.length > MAX_GRAPH_ITEMS) {
+    warnings.push(`Only the first ${MAX_GRAPH_ITEMS} graph nodes and edges are included`);
+  }
+
   // Generate recommendations
   if (statistics.unusedCount > 0) {
     recommendations.push({
@@ -562,8 +595,8 @@ export async function analyzeDependencies(options: DependencyAnalysisOptions): P
     recommendations.push({
       priority: 10,
       category: 'security',
-      action: `Fix ${statistics.vulnerableCount} security vulnerabilities`,
-      reason: 'Critical security issues detected',
+      action: `Update ${statistics.vulnerableCount} vulnerable packages`,
+      reason: 'npm audit reports known vulnerabilities',
       estimatedImpact: 'Eliminates known attack vectors',
     });
   }
@@ -590,7 +623,12 @@ export async function analyzeDependencies(options: DependencyAnalysisOptions): P
     projectPath,
     dependencies,
     devDependencies,
-    graph,
+    graph: {
+      ...graph,
+      // Large projects have thousands of edges, too many to be useful here
+      nodes: graph.nodes.slice(0, MAX_GRAPH_ITEMS),
+      edges: graph.edges.slice(0, MAX_GRAPH_ITEMS),
+    },
     issues,
     recommendations: recommendations.sort((a, b) => b.priority - a.priority),
     statistics,
@@ -599,30 +637,12 @@ export async function analyzeDependencies(options: DependencyAnalysisOptions): P
   };
 }
 
-/**
- * Analyze a single dependency
- */
-async function analyzeSingleDependency(
-  name: string,
-  version: string,
-  type: 'dependency' | 'devDependency',
-  usedDeps: Set<string>,
-  checkSecurity: boolean,
-  checkLicenses: boolean
-): Promise<DependencyInfo> {
-  const vulnerabilities = checkSecurity ? await checkVulnerabilities(name, version) : [];
-  const license = checkLicenses ? await getPackageLicense(name) : undefined;
-  
-  return {
-    name,
-    currentVersion: version,
-    type,
-    isUsed: usedDeps.has(name),
-    directDependents: [],
-    transitiveCount: 0,
-    vulnerabilities,
-    license,
-  };
+/** Most graph nodes and edges to return */
+const MAX_GRAPH_ITEMS = 200;
+
+/** Major version number, or 0 when there is none */
+function major(version: string): number {
+  return parseInt(version.match(/\d+/)?.[0] ?? '0', 10);
 }
 
 // ============================================================================

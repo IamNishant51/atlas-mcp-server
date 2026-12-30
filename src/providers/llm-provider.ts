@@ -526,7 +526,6 @@ class NoLLMProvider extends LLMProvider {
 // MCP Sampling Provider (Delegates to Client)
 // ============================================================================
 
-import { CreateMessageRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 
 let mcpServerInstance: Server | null = null;
@@ -540,8 +539,8 @@ class McpSamplingProvider extends LLMProvider {
   readonly model: string = 'client-sampling';
 
   async isAvailable(): Promise<boolean> {
-    // We assume availability if we are in MCP mode and have a server instance
-    return !!mcpServerInstance; 
+    // Only known once the client has connected and sent its capabilities
+    return Boolean(mcpServerInstance?.getClientCapabilities()?.sampling);
   }
 
   async complete(prompt: string, options: CompletionOptions = {}): Promise<CompletionResponse> {
@@ -550,52 +549,30 @@ class McpSamplingProvider extends LLMProvider {
     }
 
     const startTime = performance.now();
-    
-    // Construct the sampling request
-    // Note: The MCP SDK might not expose CreateMessageRequestSchema directly in all versions, 
-    // but we use the standard structure.
+
     try {
-      // Construct the sampling request with safe type handling
-      const messages: { role: 'user' | 'assistant'; content: { type: 'text'; text: string } }[] = [];
-      
-      const userMessageText = options.systemPrompt 
-        ? `System: ${options.systemPrompt}\n\nUser: ${prompt}` 
-        : prompt;
-
-      messages.push({ 
-        role: 'user', 
-        content: { type: 'text', text: userMessageText } 
-      });
-
-      // Using 'as any' cast here because the SDK types for 'sampling/createMessage' 
-      // might be stricter than the actual runtime behavior or dependent on SDK version.
-      // We define the expected return shape explicitly for safety.
-      const result = await mcpServerInstance.request(
+      const result = await mcpServerInstance.createMessage(
         {
-          method: 'sampling/createMessage',
-          params: {
-            messages,
-            maxTokens: options.maxTokens ?? 2048,
-            temperature: options.temperature ?? 0.7,
-          }
+          messages: [{ role: 'user', content: { type: 'text', text: prompt } }],
+          systemPrompt: options.systemPrompt,
+          maxTokens: options.maxTokens ?? 2048,
+          temperature: options.temperature ?? 0.7,
         },
-        CreateMessageRequestSchema
-      ) as unknown as { model: string; content: { type: string; text?: string } };
-
-      const content = result.content;
-      const text = (content && content.type === 'text' && content.text) ? content.text : '';
+        // The client may ask the user to approve the request first
+        { timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS }
+      );
 
       return {
-        text,
+        text: result.content.type === 'text' ? result.content.text : '',
         provider: 'auto',
-        model: result.model || 'client-model',
+        model: result.model,
         durationMs: Math.round(performance.now() - startTime),
       };
 
     } catch (error) {
       const errorMessage = getErrorMessage(error);
       logger.error({ error: errorMessage }, 'Sampling request failed in McpSamplingProvider');
-      throw new Error(`McpSamplingProvider failed: ${errorMessage}`);
+      throw new Error(`The client's model did not answer: ${errorMessage}`);
     }
   }
 
@@ -616,6 +593,7 @@ class McpSamplingProvider extends LLMProvider {
 // ============================================================================
 
 let activeProvider: LLMProvider | null = null;
+let pendingProvider: Promise<LLMProvider> | null = null;
 let noLLMMode = false;
 
 /**
@@ -623,6 +601,14 @@ let noLLMMode = false;
  */
 export function isNoLLMMode(): boolean {
   return noLLMMode;
+}
+
+/** Result for tools that cannot do anything useful without a model */
+export function modelRequired(tool: string): { error: string; details: string } {
+  return {
+    error: `${tool} needs a model`,
+    details: 'Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OLLAMA_BASE_URL, or use an MCP client that supports sampling.',
+  };
 }
 
 /**
@@ -648,7 +634,12 @@ export function createProvider(config: ProviderConfig): LLMProvider {
  */
 export async function getActiveProvider(config?: ProviderConfig): Promise<LLMProvider> {
   if (activeProvider) return activeProvider;
+  // Share one detection between tool calls that arrive at the same time
+  pendingProvider ??= detectProvider(config).finally(() => { pendingProvider = null; });
+  return pendingProvider;
+}
 
+async function detectProvider(config?: ProviderConfig): Promise<LLMProvider> {
   const effectiveConfig: ProviderConfig = config ?? {
     type: (process.env['LLM_PROVIDER'] as ProviderType) ?? 'auto',
     
@@ -669,12 +660,17 @@ export async function getActiveProvider(config?: ProviderConfig): Promise<LLMPro
   };
 
   // If specific provider requested, use it
+  if (effectiveConfig.type === 'none') {
+    noLLMMode = true;
+    activeProvider = new NoLLMProvider();
+    return activeProvider;
+  }
   if (effectiveConfig.type !== 'auto') {
-    activeProvider = createProvider(effectiveConfig);
-    const available = await activeProvider.isAvailable();
-    if (!available) {
+    const requested = createProvider(effectiveConfig);
+    if (!(await requested.isAvailable())) {
       throw new Error(`Requested provider '${effectiveConfig.type}' is not available`);
     }
+    activeProvider = requested;
     logger.info({ provider: effectiveConfig.type, model: activeProvider.model }, 'Using configured provider');
     return activeProvider;
   }
@@ -712,8 +708,8 @@ export async function getActiveProvider(config?: ProviderConfig): Promise<LLMPro
   }
 
   // If no external LLM is configured/available, check if we can use MCP Sampling (delegated to client)
-  if (mcpServerInstance) {
-    const samplingProvider = new McpSamplingProvider();
+  const samplingProvider = new McpSamplingProvider();
+  if (await samplingProvider.isAvailable()) {
     activeProvider = samplingProvider;
     logger.info({ provider: 'auto', model: 'client-sampling' }, 'Using MCP Sampling (delegated to client)');
     return samplingProvider;
@@ -733,6 +729,7 @@ export async function getActiveProvider(config?: ProviderConfig): Promise<LLMPro
  */
 export function resetProvider(): void {
   activeProvider = null;
+  noLLMMode = false;
 }
 
 /**

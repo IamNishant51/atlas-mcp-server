@@ -571,7 +571,7 @@ export interface GenerationResponse {
 export const PipelineRequestSchema = z.object({
   query: z.string().min(1, 'Query is required'),
   repoPath: z.string().optional(),
-  userContext: z.record(z.unknown()).optional(),
+  userContext: z.record(z.string(), z.unknown()).optional(),
   sessionId: z.string().optional(),
 });
 

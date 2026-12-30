@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { getActiveProvider } from '../providers/llm-provider.js';
+import { getActiveProvider, isNoLLMMode } from '../providers/llm-provider.js';
 
 export const contextPrioritizerTool = {
   name: 'atlas_context_prioritizer',
@@ -47,6 +47,7 @@ export async function handleContextPrioritizer(args: any) {
 
     // Use AI to prioritize based on task
     const provider = await getActiveProvider();
+    if (isNoLLMMode()) return heuristicPrioritization(stats, task, currentFile, maxFiles);
     
     const filesList = stats.slice(0, 50).map(s => // Limit to first 50 for token efficiency
       `${s.relativePath} (${s.lines} lines, ${s.imports.length} imports, modified: ${s.lastModified})`

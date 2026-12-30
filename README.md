@@ -5,13 +5,19 @@
 
 Atlas is an [MCP](https://modelcontextprotocol.io) server that gives AI coding assistants 38 tools for working on a codebase: reviewing code, debugging errors, searching a project, generating tests, planning tasks and so on. It runs locally over stdio and works with Cursor, VS Code, Claude Desktop, Claude Code, Windsurf and other MCP clients.
 
-It can use Ollama, OpenAI or Anthropic as its model. Most tools also run without one, using static analysis and templates.
+It can use your editor's own model, Ollama, OpenAI or Anthropic. Most tools also run without a model, using static analysis and templates.
 
 > **Upgrade if you are on 1.0.28 or earlier.** Those versions have a command injection vulnerability in `atlas_bug_oracle` (GHSA-w3gh-28jp-2hmv).
 
 ## Install
 
-You need Node.js 20 or newer. There is nothing to install separately; your client starts Atlas through `npx`.
+You need Node.js 20 or newer. To add Atlas to every supported editor on your machine (Cursor, VS Code, Windsurf and Claude Desktop), run:
+
+```bash
+npx -y -p atlas-pipeline-mcp atlas-mcp-setup
+```
+
+Or add it yourself. There is nothing to install separately; your client starts Atlas through `npx`.
 
 **Cursor** (`~/.cursor/mcp.json`), **Windsurf** (`~/.codeium/windsurf/mcp_config.json`) and **Claude Desktop** (`claude_desktop_config.json`):
 
@@ -50,7 +56,7 @@ Restart the client, then ask it to run `atlas_providers`. If it answers, Atlas i
 
 ## Choosing a model
 
-On startup Atlas looks for a model in this order: Anthropic, OpenAI, Ollama. It uses the first one that responds. To configure one, add an `env` block to the server entry:
+Atlas looks for a model in this order: Anthropic, OpenAI, Ollama, then your client's own model if the client supports MCP sampling. It uses the first one available, so with a client that supports sampling you don't need an API key. To configure a provider, add an `env` block to the server entry:
 
 ```json
 "env": {
@@ -70,7 +76,7 @@ On startup Atlas looks for a model in this order: Anthropic, OpenAI, Ollama. It 
 
 If you use Anthropic or OpenAI, set the model yourself rather than relying on the built-in default, which may be out of date. The code and prompts you pass to a tool are sent to whichever provider is active. Use Ollama or `LLM_PROVIDER=none` to keep them on your machine.
 
-Without a model, results come from pattern matching and are more basic. The five tools marked * below need a model to do anything useful.
+Without a model, results come from pattern matching and are more basic. The four tools marked * below need a model.
 
 ## Tools
 
@@ -93,10 +99,10 @@ You don't normally call these by name. Ask for what you want ("review this file"
 | `atlas_context` | Collects relevant files, dependencies and project structure |
 | `atlas_git` | Summarises recent commits, branches and file history |
 | `atlas_semantic_search` | Finds code from a description or snippet |
-| `atlas_context_prioritizer` * | Ranks the files that matter for a task |
+| `atlas_context_prioritizer` | Ranks the files that matter for a task |
 | `atlas_explain` | Explains a piece of code at a chosen level of detail |
-| `atlas_dependencies` | Maps npm dependencies and finds unused or circular ones |
-| `atlas_dashboard` | Writes an HTML dashboard (see [limitations](#known-limitations)) |
+| `atlas_dependencies` | Checks npm dependencies for known vulnerabilities, newer versions, licenses, and unused or circular packages |
+| `atlas_dashboard` | Writes an HTML dashboard of complexity, coverage, dependencies, vulnerabilities and git activity |
 
 ### Reviewing and debugging
 
@@ -141,15 +147,14 @@ You don't normally call these by name. Ask for what you want ("review this file"
 | --- | --- |
 | `atlas_memory_bank` | Stores notes between sessions in `.atlas/memory-bank.json` |
 | `atlas_pattern_learner` * | Learns a project's coding style and saves it in `.atlas/` |
-| `atlas_execution_sandbox` | Runs a JavaScript, TypeScript or Python snippet (see [limitations](#known-limitations)) |
+| `atlas_execution_sandbox` | Runs a JavaScript, TypeScript or Python snippet and returns its output (see [limitations](#known-limitations)) |
 | `atlas_providers` | Shows which model providers are available |
 
 ## Known limitations
 
-- `atlas_dashboard` currently fills the page with sample numbers, not measurements from your project.
-- `atlas_dependencies` does not query a vulnerability or license database. Use `npm audit` for that.
-- `atlas_execution_sandbox` fails in the current release because its temporary file is removed too early. It is also not a security boundary: snippets are meant to run as your user, with your environment variables, limited only by a timeout.
-- MCP sampling, where Atlas borrows the client's own model, does not work yet. Configure a provider instead.
+- `atlas_execution_sandbox` is not a security boundary. Snippets run as your user and can read your files. They are stopped after a timeout and don't receive the server's API keys. TypeScript snippets need Node.js 22.6 or newer.
+- `atlas_dependencies` and `atlas_dashboard` use `npm audit` and `npm outdated`, which contact the npm registry and need a `package-lock.json` to check for vulnerabilities.
+- `atlas_dashboard` shows test coverage only if your project already has a report in `coverage/`. It doesn't run your tests.
 - Scores, risk percentages and cost estimates are heuristics. Use them to decide where to look first.
 
 ## HTTP server
@@ -180,6 +185,7 @@ The server has no authentication and listens on all interfaces unless you set `H
 npm install
 npm run dev:mcp     # run the MCP server from source
 npm run typecheck
+npm test
 npm run build
 ```
 

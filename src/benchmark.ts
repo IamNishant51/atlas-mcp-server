@@ -74,7 +74,7 @@ async function benchmark(
 }
 
 function printResult(result: BenchmarkResult): void {
-  console.log(`\n📊 ${result.name}`);
+  console.log(`\n${result.name}`);
   console.log(`   Iterations: ${result.iterations}`);
   console.log(`   Avg: ${result.avgMs.toFixed(3)}ms`);
   console.log(`   Min: ${result.minMs.toFixed(3)}ms`);
@@ -217,7 +217,7 @@ async function benchmarkRetry(): Promise<BenchmarkResult> {
 // ============================================================================
 
 async function main(): Promise<void> {
-  console.log('🚀 Atlas Server Performance Benchmarks');
+  console.log('Atlas Server Performance Benchmarks');
   console.log('='.repeat(50));
   
   const results: BenchmarkResult[] = [];
@@ -234,7 +234,7 @@ async function main(): Promise<void> {
   results.push(await benchmarkRetry());
   
   console.log('\n' + '='.repeat(50));
-  console.log('📈 Benchmark Results');
+  console.log('Benchmark Results');
   console.log('='.repeat(50));
   
   for (const result of results) {
@@ -243,17 +243,17 @@ async function main(): Promise<void> {
   
   // Summary
   console.log('\n' + '='.repeat(50));
-  console.log('📊 Summary');
+  console.log('Summary');
   console.log('='.repeat(50));
   
   const fastest = results.reduce((a, b) => a.opsPerSecond > b.opsPerSecond ? a : b);
   const slowest = results.reduce((a, b) => a.opsPerSecond < b.opsPerSecond ? a : b);
   
-  console.log(`\n✅ Fastest: ${fastest.name} (${fastest.opsPerSecond.toFixed(0)} ops/sec)`);
-  console.log(`⚠️  Slowest: ${slowest.name} (${slowest.opsPerSecond.toFixed(0)} ops/sec)`);
+  console.log(`\nFastest: ${fastest.name} (${fastest.opsPerSecond.toFixed(0)} ops/sec)`);
+  console.log(`Slowest: ${slowest.name} (${slowest.opsPerSecond.toFixed(0)} ops/sec)`);
   
   // Global metrics summary
-  console.log('\n📊 Global Metrics:');
+  console.log('\nGlobal Metrics:');
   console.log(globalMetrics.getAllStats());
 }
 

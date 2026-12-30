@@ -423,7 +423,7 @@ Provide your analysis as JSON:
     maxTokens: 4096,
   });
 
-  if (response.data) {
+  if (response.data?.summary) {
     return response.data;
   }
 

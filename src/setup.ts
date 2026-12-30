@@ -1,74 +1,86 @@
 #!/usr/bin/env node
+/**
+ * Adds Atlas to the MCP configuration of the editors installed on this machine.
+ */
+
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { logger } from './utils.js';
 
-const CONFIG_PATHS = [
-  // Cursor (Windows, Mac, Linux)
-  path.join(os.homedir(), 'AppData', 'Roaming', 'Cursor', 'User', 'global_mcp_settings.json'),
-  path.join(os.homedir(), 'Library', 'Application Support', 'Cursor', 'User', 'global_mcp_settings.json'),
-  path.join(os.homedir(), '.config', 'Cursor', 'User', 'global_mcp_settings.json'),
-  
-  // VS Code (Standard MCP settings location - checking standard settings.json as fallback)
-  path.join(os.homedir(), 'AppData', 'Roaming', 'Code', 'User', 'settings.json'),
-  path.join(os.homedir(), 'Library', 'Application Support', 'Code', 'User', 'settings.json'),
-  path.join(os.homedir(), '.config', 'Code', 'User', 'settings.json')
-];
+interface Client {
+  name: string;
+  file: string;
+  /** Top-level key that holds the servers */
+  key: 'mcpServers' | 'servers';
+}
 
-const ATLAS_CONFIG = {
-  "command": "npx",
-  "args": [
-    "-y",
-    "atlas-pipeline-mcp"
-  ],
-  "env": {
-    "OLLAMA_BASE_URL": "http://localhost:11434"
-  },
-  "disabled": false,
-  "alwaysAllow": []
-};
+const SERVER = { command: 'npx', args: ['-y', 'atlas-pipeline-mcp'] };
 
-function main() {
-  console.log('🚀 Atlas MCP Auto-Setup');
-  console.log('Searching for IDE configurations...');
+/** Directory where desktop apps keep their settings */
+function appDataDir(home: string): string {
+  if (process.platform === 'win32') return process.env['APPDATA'] ?? path.join(home, 'AppData', 'Roaming');
+  if (process.platform === 'darwin') return path.join(home, 'Library', 'Application Support');
+  return process.env['XDG_CONFIG_HOME'] ?? path.join(home, '.config');
+}
 
-  let found = false;
+function clients(): Client[] {
+  const home = os.homedir();
+  const appData = appDataDir(home);
+  return [
+    { name: 'Cursor', file: path.join(home, '.cursor', 'mcp.json'), key: 'mcpServers' },
+    { name: 'Windsurf', file: path.join(home, '.codeium', 'windsurf', 'mcp_config.json'), key: 'mcpServers' },
+    { name: 'Claude Desktop', file: path.join(appData, 'Claude', 'claude_desktop_config.json'), key: 'mcpServers' },
+    { name: 'VS Code', file: path.join(appData, 'Code', 'User', 'mcp.json'), key: 'servers' },
+  ];
+}
 
-  for (const configPath of CONFIG_PATHS) {
-    if (fs.existsSync(configPath)) {
+/** Add Atlas to one config file, keeping everything else in it */
+function configure(client: Client): string {
+  let config: Record<string, any> = {};
+  const exists = fs.existsSync(client.file);
+
+  if (exists) {
+    const content = fs.readFileSync(client.file, 'utf8');
+    if (content.trim()) {
       try {
-        console.log(`\nFound config: ${configPath}`);
-        const content = fs.readFileSync(configPath, 'utf8');
-        let config = JSON.parse(content);
-
-        // Handle Cursor's global_mcp_settings.json structure
-        if (configPath.includes('global_mcp_settings.json')) {
-            if (!config.mcpServers) config.mcpServers = {};
-            config.mcpServers['atlas'] = ATLAS_CONFIG;
-        } 
-        // Handle VS Code's settings.json structure
-        else {
-             if (!config['mcp.servers']) config['mcp.servers'] = {};
-             config['mcp.servers']['atlas'] = ATLAS_CONFIG;
-        }
-
-        fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
-        console.log('✅ Successfully injected Atlas MCP configuration!');
-        found = true;
-      } catch (e) {
-        console.error(`❌ Failed to update ${configPath}:`, e);
+        config = JSON.parse(content);
+      } catch {
+        // Comments are allowed in some of these files. Rewriting would lose them.
+        throw new Error(`${client.file} is not plain JSON, so it was left unchanged. Add this under "${client.key}" yourself:\n    "atlas": ${JSON.stringify(SERVER)}`);
       }
     }
   }
 
-  if (!found) {
-    console.log('\n⚠️  No supported IDE configuration files found.');
-    console.log('Please assume manual configuration (see README).');
-    console.log('Supported IDEs: Cursor, VS Code (Standard installed paths)');
-  } else {
-    console.log('\n✨ Setup complete! Please restart your IDE to start using Atlas Tools.');
+  if (config[client.key]?.atlas) return `already configured in ${client.file}`;
+
+  config[client.key] = {
+    ...config[client.key],
+    atlas: client.key === 'servers' ? { type: 'stdio', ...SERVER } : SERVER,
+  };
+  if (exists) fs.copyFileSync(client.file, `${client.file}.bak`);
+  fs.writeFileSync(client.file, JSON.stringify(config, null, 2) + '\n');
+  return `added to ${client.file}`;
+}
+
+function main(): void {
+  // An editor is installed if its settings directory exists
+  const installed = clients().filter(client => fs.existsSync(path.dirname(client.file)));
+
+  if (installed.length === 0) {
+    console.log('No supported editor found (Cursor, Windsurf, Claude Desktop, VS Code).');
+    console.log('See https://github.com/IamNishant51/atlas-mcp-server#install for manual setup.');
+    return;
   }
+
+  for (const client of installed) {
+    try {
+      console.log(`${client.name}: ${configure(client)}`);
+    } catch (error) {
+      console.error(`${client.name}: ${error instanceof Error ? error.message : error}`);
+      process.exitCode = 1;
+    }
+  }
+  console.log('\nRestart your editor to load Atlas.');
 }
 
 main();

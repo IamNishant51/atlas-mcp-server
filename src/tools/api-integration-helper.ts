@@ -59,10 +59,10 @@ export const APIEndpointSchema = z.object({
   method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']),
   path: z.string().min(1),
   description: z.string().optional(),
-  requestBody: z.record(z.any()).optional(),
-  responseBody: z.record(z.any()),
-  headers: z.record(z.string()).optional(),
-  queryParams: z.record(z.string()).optional()
+  requestBody: z.record(z.string(), z.any()).optional(),
+  responseBody: z.record(z.string(), z.any()),
+  headers: z.record(z.string(), z.string()).optional(),
+  queryParams: z.record(z.string(), z.string()).optional()
 });
 
 export const APIIntegrationRequestSchema = z.object({

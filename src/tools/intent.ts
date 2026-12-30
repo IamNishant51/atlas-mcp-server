@@ -231,7 +231,7 @@ Provide a JSON response with:
       temperature: 0.3,
     });
 
-    if (response.data) {
+    if (response.data?.primaryIntent) {
       return {
         primaryIntent: response.data.primaryIntent,
         confidence: createConfidence(Math.min(1, Math.max(0, response.data.confidence))),

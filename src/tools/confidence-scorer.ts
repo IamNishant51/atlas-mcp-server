@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { getActiveProvider } from '../providers/llm-provider.js';
+import { getActiveProvider, isNoLLMMode, modelRequired } from '../providers/llm-provider.js';
 
 export const confidenceScorerTool = {
   name: 'atlas_confidence_scorer',
@@ -38,6 +38,7 @@ export async function handleConfidenceScorer(args: any) {
 
   try {
     const provider = await getActiveProvider();
+    if (isNoLLMMode()) return modelRequired('atlas_confidence_scorer');
 
     const prompt = `You are a confidence assessment expert. Evaluate the quality and reliability of this code suggestion.
 
@@ -128,14 +129,14 @@ function generateConfidenceSummary(assessment: any): string {
   const level = assessment.reliabilityLevel;
 
   if (conf >= 90) {
-    return `✅ Very high confidence (${conf}%). This suggestion is highly reliable.`;
+    return `Very high confidence (${conf}%). This suggestion is highly reliable.`;
   } else if (conf >= 75) {
-    return `✓ High confidence (${conf}%). Suggestion appears solid but verify edge cases.`;
+    return `High confidence (${conf}%). Suggestion appears solid but verify edge cases.`;
   } else if (conf >= 60) {
-    return `⚠️ Moderate confidence (${conf}%). Review and test before using.`;
+    return `Moderate confidence (${conf}%). Review and test before using.`;
   } else if (conf >= 40) {
-    return `⚠️ Low confidence (${conf}%). Significant uncertainties exist.`;
+    return `Low confidence (${conf}%). Significant uncertainties exist.`;
   } else {
-    return `❌ Very low confidence (${conf}%). This may not be the best solution.`;
+    return `Very low confidence (${conf}%). This may not be the best solution.`;
   }
 }

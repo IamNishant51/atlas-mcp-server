@@ -82,7 +82,7 @@ export async function createServer(config: Partial<ServerConfig> = {}): Promise<
   registerRoutes(server);
 
   // Register error handler
-  server.setErrorHandler((error, request, reply) => {
+  server.setErrorHandler((error: Error & { statusCode?: number }, request, reply) => {
     server.log.error({ error, requestId: request.id }, 'Request error');
 
     reply.status(error.statusCode ?? 500).send({
@@ -173,7 +173,7 @@ async function pipelineHandler(
       error: {
         code: 'VALIDATION_ERROR',
         message: 'Invalid request body',
-        details: parseResult.error.errors,
+        details: parseResult.error.issues,
       },
     });
     return;
@@ -227,7 +227,7 @@ async function lightPipelineHandler(
       error: {
         code: 'VALIDATION_ERROR',
         message: 'Invalid request body',
-        details: parseResult.error.errors,
+        details: parseResult.error.issues,
       },
     });
     return;

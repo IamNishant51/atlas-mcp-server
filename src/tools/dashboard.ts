@@ -1,25 +1,21 @@
 /**
- * Atlas Server - Live Code Metrics Dashboard Generator
- * 
- * Generate beautiful, real-time HTML dashboards for code metrics:
- * - Interactive visualizations
- * - Complexity trends over time
- * - Dependency graphs
- * - Test coverage maps
- * - Performance hotspots
- * - Security audit results
- * - Team velocity metrics
- * - Technical debt tracking
- * 
+ * Atlas Server - Project Metrics Dashboard
+ *
+ * Writes a static HTML page with metrics measured from the project. A section
+ * whose data is not available says so; no value is made up.
+ *
  * @module dashboard
  * @author Nishant Unavane
- * @version 1.0.0
  */
 
+import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
-import { join } from 'path';
+import { join, resolve } from 'path';
+import { promisify } from 'util';
 import { logger, createTimer } from '../utils.js';
-import { z } from 'zod';
+import { directorySize, npmAudit, npmOutdated } from '../common/npm-info.js';
+
+const execFileAsync = promisify(execFile);
 
 // ============================================================================
 // Types
@@ -28,94 +24,72 @@ import { z } from 'zod';
 export interface DashboardOptions {
   projectPath: string;
   outputPath?: string;
-  
-  // Dashboard sections
+
+  // Sections, all included by default
   includeComplexity?: boolean;
   includeCoverage?: boolean;
   includeDependencies?: boolean;
   includeSecurity?: boolean;
   includePerformance?: boolean;
   includeGitStats?: boolean;
-  
-  // Data sources
-  metricsData?: ProjectMetrics;
-  historicalData?: HistoricalMetrics[];
-  
-  // Customization
+
   title?: string;
   theme?: 'light' | 'dark' | 'auto';
-  refreshInterval?: number; // Auto-refresh in seconds
+  refreshInterval?: number; // Reload the page every N seconds
 }
 
+/** Metrics per section. Null means the data was not available. */
 export interface ProjectMetrics {
   timestamp: string;
-  complexity: ComplexityMetrics;
-  coverage: CoverageMetrics;
-  dependencies: DependencyMetrics;
-  security: SecurityMetrics;
-  performance: PerformanceMetrics;
-  git: GitMetrics;
+  complexity: ComplexityMetrics | null;
+  coverage: CoverageMetrics | null;
+  dependencies: DependencyMetrics | null;
+  security: SecurityMetrics | null;
+  buildOutput: BuildOutputMetrics | null;
+  git: GitMetrics | null;
 }
 
 export interface ComplexityMetrics {
-  averageCyclomaticComplexity: number;
-  maxComplexity: number;
+  files: number;
+  lines: number;
+  averagePerFile: number;
+  highest: { file: string; complexity: number };
   filesAboveThreshold: number;
-  maintainabilityIndex: number;
-  technicalDebt: {
-    hours: number;
-    cost: string;
-  };
 }
 
 export interface CoverageMetrics {
-  lineCoverage: number;
-  branchCoverage: number;
-  functionCoverage: number;
-  uncoveredFiles: number;
-  totalStatements: number;
-  coveredStatements: number;
+  lines: number;
+  branches: number | null;
+  functions: number | null;
+  source: string;
 }
 
 export interface DependencyMetrics {
-  total: number;
   direct: number;
-  transitive: number;
-  outdated: number;
-  vulnerable: number;
-  totalSize: number;
+  /** Null without a package-lock.json */
+  installed: number | null;
+  /** Null if npm outdated could not run */
+  outdated: number | null;
 }
 
 export interface SecurityMetrics {
-  vulnerabilities: {
-    critical: number;
-    high: number;
-    medium: number;
-    low: number;
-  };
-  score: number; // 0-100
-  lastScanDate: string;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
 }
 
-export interface PerformanceMetrics {
-  buildTime: number; // seconds
-  bundleSize: number; // bytes
-  loadTime: number; // seconds
-  memoryUsage: number; // MB
+export interface BuildOutputMetrics {
+  directory: string;
+  bytes: number;
 }
 
 export interface GitMetrics {
   totalCommits: number;
   contributors: number;
-  filesChanged: number;
-  linesAdded: number;
-  linesDeleted: number;
-  branchCount: number;
-}
-
-export interface HistoricalMetrics {
-  date: string;
-  metrics: ProjectMetrics;
+  branches: number;
+  /** Changes in the last 30 days */
+  recent: { commits: number; filesChanged: number; linesAdded: number; linesDeleted: number };
 }
 
 export interface DashboardResult {
@@ -126,20 +100,257 @@ export interface DashboardResult {
 }
 
 // ============================================================================
-// HTML Template Generation
+// Collecting metrics
 // ============================================================================
 
-/**
- * Generate complete HTML dashboard
- */
+const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', '__pycache__']);
+const SOURCE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|py|java|go|rs|rb|c|cc|cpp|cs|php)$/;
+const BRANCH_POINT = /\b(?:if|elif|for|while|case|catch|except)\b|&&|\|\||\?(?![.?:])/g;
+const COMPLEXITY_THRESHOLD = 50;
+
+async function listSourceFiles(dir: string, prefix = ''): Promise<string[]> {
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+  const nested = await Promise.all(entries.map(async entry => {
+    const name = prefix + entry.name;
+    if (entry.isDirectory()) {
+      if (entry.name.startsWith('.') || SKIPPED_DIRS.has(entry.name)) return [];
+      return listSourceFiles(join(dir, entry.name), `${name}/`);
+    }
+    return entry.isFile() && SOURCE_FILE.test(entry.name) ? [name] : [];
+  }));
+  return nested.flat();
+}
+
+/** Branch points per file. An approximation: strings and comments are counted too. */
+async function collectComplexity(projectPath: string): Promise<ComplexityMetrics | null> {
+  const files = await listSourceFiles(projectPath);
+  if (files.length === 0) return null;
+
+  let lines = 0;
+  let total = 0;
+  let filesAboveThreshold = 0;
+  let highest = { file: '', complexity: 0 };
+  for (const file of files) {
+    const content = await fs.readFile(join(projectPath, file), 'utf-8').catch(() => '');
+    const complexity = 1 + (content.match(BRANCH_POINT)?.length ?? 0);
+    lines += content.split('\n').length;
+    total += complexity;
+    if (complexity > COMPLEXITY_THRESHOLD) filesAboveThreshold++;
+    if (complexity > highest.complexity) highest = { file, complexity };
+  }
+  return { files: files.length, lines, averagePerFile: total / files.length, highest, filesAboveThreshold };
+}
+
+/** Read an existing Istanbul or lcov report. Tests are not run. */
+async function collectCoverage(projectPath: string): Promise<CoverageMetrics | null> {
+  const summaryPath = 'coverage/coverage-summary.json';
+  try {
+    const { total } = JSON.parse(await fs.readFile(join(projectPath, summaryPath), 'utf-8'));
+    const pct = (metric: { pct?: unknown } | undefined) => (typeof metric?.pct === 'number' ? metric.pct : null);
+    const lines = pct(total.lines);
+    if (lines !== null) {
+      return { lines, branches: pct(total.branches), functions: pct(total.functions), source: summaryPath };
+    }
+  } catch {
+    // Fall through to lcov
+  }
+
+  const lcovPath = 'coverage/lcov.info';
+  const lcov = await fs.readFile(join(projectPath, lcovPath), 'utf-8').catch(() => '');
+  const sum = (key: string) =>
+    [...lcov.matchAll(new RegExp(`^${key}:(\\d+)`, 'gm'))].reduce((acc, match) => acc + Number(match[1]), 0);
+  const percent = (hit: string, found: string) => {
+    const count = sum(found);
+    return count > 0 ? Math.round((sum(hit) / count) * 1000) / 10 : null;
+  };
+  const lines = percent('LH', 'LF');
+  if (lines === null) return null;
+  return { lines, branches: percent('BRH', 'BRF'), functions: percent('FNH', 'FNF'), source: lcovPath };
+}
+
+async function collectDependencies(projectPath: string): Promise<DependencyMetrics | null> {
+  const readJson = async (file: string) =>
+    JSON.parse(await fs.readFile(join(projectPath, file), 'utf-8'));
+  const pkg = await readJson('package.json').catch(() => null);
+  if (!pkg) return null;
+
+  const [lock, outdated] = await Promise.all([
+    readJson('package-lock.json').catch(() => null),
+    npmOutdated(projectPath),
+  ]);
+  return {
+    direct: Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).length,
+    installed: lock?.packages ? Object.keys(lock.packages).filter(path => path.includes('node_modules/')).length : null,
+    outdated: outdated ? Object.values(outdated).filter(entry => entry.current !== entry.latest).length : null,
+  };
+}
+
+async function collectSecurity(projectPath: string): Promise<SecurityMetrics | null> {
+  const audit = await npmAudit(projectPath);
+  if (!audit) return null;
+  const counts: SecurityMetrics = { critical: 0, high: 0, medium: 0, low: 0 };
+  for (const { severity } of audit) counts[severity]++;
+  return counts;
+}
+
+async function collectBuildOutput(projectPath: string): Promise<BuildOutputMetrics | null> {
+  for (const directory of ['dist', 'build', 'out', '.next']) {
+    const bytes = await directorySize(join(projectPath, directory));
+    if (bytes) return { directory, bytes };
+  }
+  return null;
+}
+
+async function collectGit(projectPath: string): Promise<GitMetrics | null> {
+  const git = async (...args: string[]) =>
+    (await execFileAsync('git', ['-C', projectPath, ...args], { maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
+  const lines = (text: string) => (text ? text.split('\n') : []);
+
+  try {
+    const [total, authors, branches, recentCommits, numstat] = await Promise.all([
+      git('rev-list', '--count', 'HEAD'),
+      git('shortlog', '-sne', 'HEAD'),
+      git('branch', '--list', '--format=%(refname)'),
+      git('rev-list', '--count', '--since=30 days ago', 'HEAD'),
+      git('log', '--since=30 days ago', '--numstat', '--format='),
+    ]);
+    const files = new Set<string>();
+    let linesAdded = 0;
+    let linesDeleted = 0;
+    for (const row of lines(numstat)) {
+      const [added, deleted, file] = row.split('\t');
+      if (!file) continue;
+      files.add(file);
+      linesAdded += Number(added) || 0; // "-" for binary files
+      linesDeleted += Number(deleted) || 0;
+    }
+    return {
+      totalCommits: Number(total),
+      contributors: lines(authors).length,
+      branches: lines(branches).length,
+      recent: { commits: Number(recentCommits), filesChanged: files.size, linesAdded, linesDeleted },
+    };
+  } catch {
+    return null; // Not a git repository, or no commits yet
+  }
+}
+
+// ============================================================================
+// HTML
+// ============================================================================
+
+function escapeHtml(value: unknown): string {
+  return String(value).replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
+}
+
+function formatBytes(bytes: number): string {
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${unit === 0 ? value : value.toFixed(1)} ${units[unit]}`;
+}
+
+function row(label: string, value: string | number, alert = false): string {
+  return `
+      <div class="metric-row">
+        <span class="metric-label">${escapeHtml(label)}</span>
+        <span class="metric-value${alert ? ' critical' : ''}">${escapeHtml(value)}</span>
+      </div>`;
+}
+
+const large = (value: string | number) => `
+      <div class="metric-large">${escapeHtml(value)}</div>`;
+
+const note = (text: string) => `
+      <p class="note">${escapeHtml(text)}</p>`;
+
+function card(title: string, body: string): string {
+  return `
+    <div class="card">
+      <div class="card-header"><div class="card-title">${escapeHtml(title)}</div></div>${body}
+    </div>`;
+}
+
+function complexityCard(m: ComplexityMetrics | null): string {
+  if (!m) return card('Complexity', note('No source files found.'));
+  return card('Complexity', large(m.averagePerFile.toFixed(1)) + note('Average branch points per file') +
+    row('Source files', m.files) +
+    row('Lines', m.lines) +
+    row(`Files above ${COMPLEXITY_THRESHOLD}`, m.filesAboveThreshold) +
+    row('Highest', `${m.highest.file} (${m.highest.complexity})`));
+}
+
+function coverageCard(m: CoverageMetrics | null): string {
+  if (!m) {
+    return card('Test coverage', note('No coverage report found. Run your tests with coverage to create coverage/coverage-summary.json or coverage/lcov.info.'));
+  }
+  const percent = (value: number | null) => (value === null ? 'Not reported' : `${value}%`);
+  return card('Test coverage', `
+      <div class="score-circle" style="--score: ${m.lines}">
+        <div class="score-inner">
+          <div class="score-value">${m.lines}%</div>
+          <div class="score-label">Lines</div>
+        </div>
+      </div>` + row('Branches', percent(m.branches)) + row('Functions', percent(m.functions)) + row('Source', m.source));
+}
+
+function dependenciesCard(m: DependencyMetrics | null): string {
+  if (!m) return card('Dependencies', note('No package.json found.'));
+  return card('Dependencies', large(m.direct) + note('Direct dependencies') +
+    row('Installed in total', m.installed ?? 'No package-lock.json') +
+    row('Outdated', m.outdated ?? 'Could not check'));
+}
+
+function securityCard(m: SecurityMetrics | null): string {
+  if (!m) return card('Known vulnerabilities', note('npm audit could not run. It needs a package-lock.json and access to the npm registry.'));
+  const cell = (level: keyof SecurityMetrics) => `
+        <div class="security-item">
+          <div class="security-count ${level}">${m[level]}</div>
+          <div class="metric-label">${level[0]!.toUpperCase()}${level.slice(1)}</div>
+        </div>`;
+  return card('Known vulnerabilities', `
+      <div class="security-grid">${cell('critical')}${cell('high')}${cell('medium')}${cell('low')}
+      </div>` + note('Vulnerable packages reported by npm audit.'));
+}
+
+function buildOutputCard(m: BuildOutputMetrics | null): string {
+  if (!m) return card('Build output', note('No dist, build, out or .next directory found.'));
+  return card('Build output', large(formatBytes(m.bytes)) + row('Directory', m.directory));
+}
+
+function gitCard(m: GitMetrics | null): string {
+  if (!m) return card('Git activity', note('Not a git repository.'));
+  return card('Git activity', large(m.totalCommits) + note('Commits') +
+    row('Contributors', m.contributors) +
+    row('Local branches', m.branches) +
+    row('Commits, last 30 days', m.recent.commits) +
+    row('Files changed, last 30 days', m.recent.filesChanged) +
+    row('Lines, last 30 days', `+${m.recent.linesAdded} / -${m.recent.linesDeleted}`));
+}
+
 function generateDashboardHTML(options: DashboardOptions, metrics: ProjectMetrics): string {
-  const { title = 'Atlas Code Metrics Dashboard', theme = 'dark' } = options;
-  
+  const title = escapeHtml(options.title ?? 'Atlas Code Metrics Dashboard');
+  const theme = ['light', 'dark', 'auto'].includes(options.theme ?? '') ? options.theme : 'dark';
+  const refresh = Number(options.refreshInterval);
+  const cards = [
+    options.includeComplexity !== false && complexityCard(metrics.complexity),
+    options.includeCoverage !== false && coverageCard(metrics.coverage),
+    options.includeDependencies !== false && dependenciesCard(metrics.dependencies),
+    options.includeSecurity !== false && securityCard(metrics.security),
+    options.includePerformance !== false && buildOutputCard(metrics.buildOutput),
+    options.includeGitStats !== false && gitCard(metrics.git),
+  ].filter(Boolean);
+
   return `<!DOCTYPE html>
 <html lang="en" data-theme="${theme}">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">${refresh > 0 ? `
+  <meta http-equiv="refresh" content="${refresh}">` : ''}
   <title>${title}</title>
   <style>
     :root {
@@ -168,6 +379,23 @@ function generateDashboardHTML(options: DashboardOptions, metrics: ProjectMetric
       --border: #e0e0e0;
     }
     
+    @media (prefers-color-scheme: light) {
+      [data-theme="auto"] {
+        --bg-primary: #f5f5f5;
+        --bg-secondary: #ffffff;
+        --bg-card: #ffffff;
+        --text-primary: #1a1a1a;
+        --text-secondary: #666666;
+        --accent: #0066cc;
+        --success: #00aa44;
+        --warning: #ff8800;
+        --danger: #cc0000;
+        --border: #e0e0e0;
+      }
+    }
+
+    .note { color: var(--text-secondary); margin-top: 1rem; line-height: 1.5; }
+
     * {
       margin: 0;
       padding: 0;
@@ -232,10 +460,6 @@ function generateDashboardHTML(options: DashboardOptions, metrics: ProjectMetric
       font-weight: 600;
     }
     
-    .card-icon {
-      font-size: 1.5rem;
-    }
-    
     .metric-large {
       font-size: 3rem;
       font-weight: 700;
@@ -279,18 +503,6 @@ function generateDashboardHTML(options: DashboardOptions, metrics: ProjectMetric
       transition: width 0.3s ease;
     }
     
-    .badge {
-      display: inline-block;
-      padding: 0.25rem 0.75rem;
-      border-radius: 12px;
-      font-size: 0.85rem;
-      font-weight: 600;
-    }
-    
-    .badge-success { background: var(--success); color: #000; }
-    .badge-warning { background: var(--warning); color: #000; }
-    .badge-danger { background: var(--danger); color: #fff; }
-    
     .security-grid {
       display: grid;
       grid-template-columns: repeat(2, 1fr);
@@ -315,21 +527,6 @@ function generateDashboardHTML(options: DashboardOptions, metrics: ProjectMetric
     .high { color: var(--warning); }
     .medium { color: var(--accent); }
     .low { color: var(--text-secondary); }
-    
-    .chart-container {
-      position: relative;
-      height: 200px;
-      margin-top: 1rem;
-    }
-    
-    @keyframes fadeIn {
-      from { opacity: 0; transform: translateY(20px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-    
-    .card {
-      animation: fadeIn 0.5s ease;
-    }
     
     .score-circle {
       width: 150px;
@@ -374,296 +571,48 @@ function generateDashboardHTML(options: DashboardOptions, metrics: ProjectMetric
     <h1>${title}</h1>
     <div class="timestamp">Generated on ${metrics.timestamp}</div>
   </div>
-  
-  <div class="dashboard">
-    <!-- Complexity Card -->
-    <div class="card">
-      <div class="card-header">
-        <div class="card-title">Complexity</div>
-        <div class="card-icon">📊</div>
-      </div>
-      <div class="metric-large">${metrics.complexity.averageCyclomaticComplexity.toFixed(1)}</div>
-      <div class="metric-row">
-        <span class="metric-label">Max Complexity</span>
-        <span class="metric-value ${metrics.complexity.maxComplexity > 15 ? 'critical' : ''}">${metrics.complexity.maxComplexity}</span>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Files Above Threshold</span>
-        <span class="metric-value">${metrics.complexity.filesAboveThreshold}</span>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Maintainability</span>
-        <span class="metric-value">${metrics.complexity.maintainabilityIndex}/100</span>
-      </div>
-      <div class="progress-bar">
-        <div class="progress-fill" style="width: ${metrics.complexity.maintainabilityIndex}%"></div>
-      </div>
-    </div>
-    
-    <!-- Coverage Card -->
-    <div class="card">
-      <div class="card-header">
-        <div class="card-title">Test Coverage</div>
-        <div class="card-icon">✅</div>
-      </div>
-      <div class="score-circle" style="--score: ${metrics.coverage.lineCoverage}">
-        <div class="score-inner">
-          <div class="score-value">${metrics.coverage.lineCoverage}%</div>
-          <div class="score-label">Line Coverage</div>
-        </div>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Branch Coverage</span>
-        <span class="metric-value">${metrics.coverage.branchCoverage}%</span>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Function Coverage</span>
-        <span class="metric-value">${metrics.coverage.functionCoverage}%</span>
-      </div>
-    </div>
-    
-    <!-- Dependencies Card -->
-    <div class="card">
-      <div class="card-header">
-        <div class="card-title">Dependencies</div>
-        <div class="card-icon">📦</div>
-      </div>
-      <div class="metric-large">${metrics.dependencies.total}</div>
-      <div class="metric-row">
-        <span class="metric-label">Direct</span>
-        <span class="metric-value">${metrics.dependencies.direct}</span>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Transitive</span>
-        <span class="metric-value">${metrics.dependencies.transitive}</span>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Outdated</span>
-        <span class="metric-value ${metrics.dependencies.outdated > 0 ? 'critical' : ''}">${metrics.dependencies.outdated}</span>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Vulnerable</span>
-        <span class="metric-value ${metrics.dependencies.vulnerable > 0 ? 'critical' : ''}">${metrics.dependencies.vulnerable}</span>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Total Size</span>
-        <span class="metric-value">${formatBytes(metrics.dependencies.totalSize)}</span>
-      </div>
-    </div>
-    
-    <!-- Security Card -->
-    <div class="card">
-      <div class="card-header">
-        <div class="card-title">Security</div>
-        <div class="card-icon">🔒</div>
-      </div>
-      <div class="score-circle" style="--score: ${metrics.security.score}">
-        <div class="score-inner">
-          <div class="score-value">${metrics.security.score}</div>
-          <div class="score-label">Security Score</div>
-        </div>
-      </div>
-      <div class="security-grid">
-        <div class="security-item">
-          <div class="security-count critical">${metrics.security.vulnerabilities.critical}</div>
-          <div class="metric-label">Critical</div>
-        </div>
-        <div class="security-item">
-          <div class="security-count high">${metrics.security.vulnerabilities.high}</div>
-          <div class="metric-label">High</div>
-        </div>
-        <div class="security-item">
-          <div class="security-count medium">${metrics.security.vulnerabilities.medium}</div>
-          <div class="metric-label">Medium</div>
-        </div>
-        <div class="security-item">
-          <div class="security-count low">${metrics.security.vulnerabilities.low}</div>
-          <div class="metric-label">Low</div>
-        </div>
-      </div>
-    </div>
-    
-    <!-- Performance Card -->
-    <div class="card">
-      <div class="card-header">
-        <div class="card-title">Performance</div>
-        <div class="card-icon">⚡</div>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Build Time</span>
-        <span class="metric-value">${metrics.performance.buildTime.toFixed(2)}s</span>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Bundle Size</span>
-        <span class="metric-value">${formatBytes(metrics.performance.bundleSize)}</span>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Load Time</span>
-        <span class="metric-value">${metrics.performance.loadTime.toFixed(2)}s</span>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Memory Usage</span>
-        <span class="metric-value">${metrics.performance.memoryUsage.toFixed(1)} MB</span>
-      </div>
-    </div>
-    
-    <!-- Git Stats Card -->
-    <div class="card">
-      <div class="card-header">
-        <div class="card-title">Git Activity</div>
-        <div class="card-icon">📈</div>
-      </div>
-      <div class="metric-large">${metrics.git.totalCommits}</div>
-      <div class="metric-row">
-        <span class="metric-label">Contributors</span>
-        <span class="metric-value">${metrics.git.contributors}</span>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Files Changed</span>
-        <span class="metric-value">${metrics.git.filesChanged}</span>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Lines Added</span>
-        <span class="metric-value" style="color: var(--success)">+${metrics.git.linesAdded}</span>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Lines Deleted</span>
-        <span class="metric-value" style="color: var(--danger)">-${metrics.git.linesDeleted}</span>
-      </div>
-      <div class="metric-row">
-        <span class="metric-label">Branches</span>
-        <span class="metric-value">${metrics.git.branchCount}</span>
-      </div>
-    </div>
+
+  <div class="dashboard">${cards.join('\n')}
   </div>
-  
-  <script>
-    function formatBytes(bytes) {
-      if (bytes === 0) return '0 B';
-      const k = 1024;
-      const sizes = ['B', 'KB', 'MB', 'GB'];
-      const i = Math.floor(Math.log(bytes) / Math.log(k));
-      return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
-    }
-  </script>
 </body>
-</html>`;
-}
-
-/**
- * Format bytes to human-readable string
- */
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
+</html>
+`;
 }
 
 // ============================================================================
-// Mock Metrics Generation
+// Main
 // ============================================================================
 
 /**
- * Generate sample metrics for demonstration
- */
-function generateSampleMetrics(): ProjectMetrics {
-  return {
-    timestamp: new Date().toISOString(),
-    complexity: {
-      averageCyclomaticComplexity: 5.3,
-      maxComplexity: 18,
-      filesAboveThreshold: 3,
-      maintainabilityIndex: 75,
-      technicalDebt: {
-        hours: 12.5,
-        cost: '$2,500',
-      },
-    },
-    coverage: {
-      lineCoverage: 82,
-      branchCoverage: 75,
-      functionCoverage: 88,
-      uncoveredFiles: 5,
-      totalStatements: 1240,
-      coveredStatements: 1017,
-    },
-    dependencies: {
-      total: 347,
-      direct: 23,
-      transitive: 324,
-      outdated: 7,
-      vulnerable: 2,
-      totalSize: 52428800, // 50 MB
-    },
-    security: {
-      vulnerabilities: {
-        critical: 0,
-        high: 2,
-        medium: 5,
-        low: 8,
-      },
-      score: 73,
-      lastScanDate: new Date().toISOString(),
-    },
-    performance: {
-      buildTime: 12.3,
-      bundleSize: 524288, // 512 KB
-      loadTime: 1.8,
-      memoryUsage: 145.2,
-    },
-    git: {
-      totalCommits: 342,
-      contributors: 8,
-      filesChanged: 127,
-      linesAdded: 5240,
-      linesDeleted: 2130,
-      branchCount: 12,
-    },
-  };
-}
-
-// ============================================================================
-// Main Dashboard Generation Function
-// ============================================================================
-
-/**
- * Generate interactive HTML dashboard
+ * Measure a project and write the results to an HTML file
  */
 export async function generateDashboard(options: DashboardOptions): Promise<DashboardResult> {
   const timer = createTimer();
-  
-  const {
-    projectPath,
-    outputPath = join(projectPath, 'atlas-dashboard.html'),
-    metricsData,
-  } = options;
+  const projectPath = resolve(options.projectPath);
+  const outputPath = options.outputPath ?? join(projectPath, 'atlas-dashboard.html');
 
-  logger.info({ projectPath, outputPath }, 'Generating dashboard');
+  // Skip the work for sections that are turned off
+  const when = <T>(flag: boolean | undefined, collect: (path: string) => Promise<T | null>) =>
+    flag === false ? null : collect(projectPath);
+  const [complexity, coverage, dependencies, security, buildOutput, git] = await Promise.all([
+    when(options.includeComplexity, collectComplexity),
+    when(options.includeCoverage, collectCoverage),
+    when(options.includeDependencies, collectDependencies),
+    when(options.includeSecurity, collectSecurity),
+    when(options.includePerformance, collectBuildOutput),
+    when(options.includeGitStats, collectGit),
+  ]);
+  const metrics: ProjectMetrics = {
+    timestamp: new Date().toISOString(),
+    complexity, coverage, dependencies, security, buildOutput, git,
+  };
 
-  // Use provided metrics or generate sample metrics
-  const metrics = metricsData || generateSampleMetrics();
-  
-  // Generate HTML
   const htmlContent = generateDashboardHTML(options, metrics);
-  
-  // Write to file
   await fs.writeFile(outputPath, htmlContent, 'utf-8');
-  
+
   const executionTimeMs = timer.elapsed();
   logger.info({ outputPath, executionTimeMs }, 'Dashboard generated successfully');
-
-  return {
-    htmlPath: outputPath,
-    htmlContent,
-    metrics,
-    executionTimeMs,
-  };
+  return { htmlPath: outputPath, htmlContent, metrics, executionTimeMs };
 }
-
-// ============================================================================
-// Export
-// ============================================================================
 
 export default generateDashboard;
