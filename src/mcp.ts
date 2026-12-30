@@ -37,9 +37,12 @@ import {
   ErrorCode,
   McpError,
 } from '@modelcontextprotocol/sdk/types.js';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { z } from 'zod';
 
-import { logger, createTimer, safeStringify, LRUCache } from './utils.js';
+import { logger, createTimer, safeStringify, LRUCache, VERSION } from './utils.js';
+import { selectTools } from './tool-definitions.js';
 import { getActiveProvider, checkProviders, isNoLLMMode, setMcpServerInstance } from './providers/index.js';
 
 // ============================================================================
@@ -84,7 +87,7 @@ export function invalidateProviderCache(): void {
 }
 import { analyzeIntent } from './tools/intent.js';
 import { buildContext, analyzeProject } from './tools/context.js';
-import { getGitContext } from './tools/git.js';
+import { getFileHistory, getGitContext } from './tools/git.js';
 import { decomposeTask } from './tools/decompose.js';
 import { generateVariants } from './tools/variants.js';
 import { critiqueVariants } from './tools/critique.js';
@@ -112,864 +115,20 @@ import searchCode from './tools/semantic-search.js';
 import resolveMergeConflicts from './tools/smart-merge-resolver.js';
 
 // AI Enhancement tools (dream tools)
-import { memoryBankTool, handleMemoryBank } from './tools/memory-bank.js';
-import { selfValidatorTool, handleSelfValidator } from './tools/self-validator.js';
-import { contextPrioritizerTool, handleContextPrioritizer } from './tools/context-prioritizer.js';
-import { errorPredictorTool, handleErrorPredictor } from './tools/error-predictor.js';
-import { patternLearnerTool, handlePatternLearner } from './tools/pattern-learner.js';
-import { executionSandboxTool, handleExecutionSandbox } from './tools/execution-sandbox.js';
-import { confidenceScorerTool, handleConfidenceScorer } from './tools/confidence-scorer.js';
-
-// ============================================================================
-// Tool Definitions
-// ============================================================================
-
-const TOOLS = [
-  {
-    name: 'atlas_intent',
-    description: 'Analyze user intent from a natural language request. Extracts action type, target, context, and constraints.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        message: { type: 'string', description: 'The user message to analyze' },
-        conversationHistory: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              role: { type: 'string', enum: ['user', 'assistant'] },
-              content: { type: 'string' },
-            },
-          },
-          description: 'Optional conversation history for context',
-        },
-      },
-      required: ['message'],
-    },
-  },
-  // ... (rest of tools list unchanged)
-  {
-    name: 'atlas_context',
-    description: 'Gather context about a project or codebase. Analyzes files, dependencies, and project structure.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        projectPath: { type: 'string', description: 'Path to the project root' },
-        filePaths: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Specific files to analyze',
-        },
-        query: { type: 'string', description: 'What context to focus on' },
-      },
-      required: ['projectPath'],
-    },
-  },
-  {
-    name: 'atlas_git',
-    description: 'Analyze Git history and repository state. Returns recent commits, active branches, and file change history.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        repoPath: { type: 'string', description: 'Path to the Git repository' },
-        maxCommits: { type: 'number', description: 'Maximum commits to analyze (default: 50)' },
-        filePath: { type: 'string', description: 'Specific file to get history for' },
-      },
-      required: ['repoPath'],
-    },
-  },
-  {
-    name: 'atlas_decompose',
-    description: 'Break down a complex task into smaller subtasks with dependencies. Creates a DAG of work items.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        task: { type: 'string', description: 'The task description to decompose' },
-        context: { type: 'string', description: 'Additional context about the codebase' },
-        maxDepth: { type: 'number', description: 'Maximum decomposition depth (default: 3)' },
-      },
-      required: ['task'],
-    },
-  },
-  {
-    name: 'atlas_variants',
-    description: 'Generate multiple solution variants for a coding task. Returns different approaches with pros/cons.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        task: { type: 'string', description: 'The coding task description' },
-        context: { type: 'string', description: 'Code context and constraints' },
-        numVariants: { type: 'number', description: 'Number of variants to generate (default: 3)' },
-        language: { type: 'string', description: 'Programming language' },
-      },
-      required: ['task'],
-    },
-  },
-  {
-    name: 'atlas_critique',
-    description: 'Review and critique code for quality, security, and best practices. Returns detailed feedback and scores.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        code: { type: 'string', description: 'The code to review' },
-        language: { type: 'string', description: 'Programming language' },
-        focus: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Areas to focus on: security, performance, readability, maintainability',
-        },
-      },
-      required: ['code'],
-    },
-  },
-  {
-    name: 'atlas_optimize',
-    description: 'Optimize code based on critique feedback. Applies improvements while maintaining functionality.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        code: { type: 'string', description: 'The code to optimize' },
-        critique: { type: 'string', description: 'Critique feedback to address' },
-        language: { type: 'string', description: 'Programming language' },
-        preserveApi: { type: 'boolean', description: 'Whether to preserve the public API' },
-      },
-      required: ['code'],
-    },
-  },
-  {
-    name: 'atlas_pipeline',
-    description: 'Run the full Atlas pipeline: Intent → Context → Git → Decompose → Variants → Critique → Optimize',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        message: { type: 'string', description: 'The user request' },
-        projectPath: { type: 'string', description: 'Path to the project' },
-        options: {
-          type: 'object',
-          properties: {
-            skipGit: { type: 'boolean' },
-            numVariants: { type: 'number' },
-            maxDecomposeDepth: { type: 'number' },
-          },
-        },
-      },
-      required: ['message', 'projectPath'],
-    },
-  },
-  {
-    name: 'atlas_security',
-    description: 'Scan code for security vulnerabilities. Detects SQL injection, XSS, hardcoded secrets, weak crypto, and more. Returns findings with severity, CWE IDs, and remediation suggestions.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        code: { type: 'string', description: 'The code to scan for vulnerabilities' },
-        language: { type: 'string', description: 'Programming language (typescript, javascript, python, etc.)' },
-        context: { type: 'string', description: 'Additional context about the code (e.g., "authentication handler")' },
-      },
-      required: ['code'],
-    },
-  },
-  {
-    name: 'atlas_test',
-    description: 'Generate comprehensive test cases for code. Supports Jest, Vitest, Pytest, Mocha. Includes unit tests, integration tests, edge cases, and mocking suggestions.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        code: { type: 'string', description: 'The code to generate tests for' },
-        language: { type: 'string', description: 'Programming language' },
-        framework: { 
-          type: 'string',
-          enum: ['jest', 'vitest', 'pytest', 'mocha', 'auto'],
-          description: 'Test framework to use (default: auto-detect)'
-        },
-        testType: {
-          type: 'string',
-          enum: ['unit', 'integration', 'e2e', 'snapshot', 'property'],
-          description: 'Type of test to generate (default: unit)'
-        },
-        functionName: { type: 'string', description: 'Specific function to test' },
-        context: { type: 'string', description: 'Additional context about the code' },
-      },
-      required: ['code'],
-    },
-  },
-  {
-    name: 'atlas_docs',
-    description: 'Generate documentation for code. Creates JSDoc/TSDoc/PyDoc comments, README files, API documentation, and usage examples.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        code: { type: 'string', description: 'The code to document' },
-        language: { type: 'string', description: 'Programming language' },
-        style: { 
-          type: 'string',
-          enum: ['jsdoc', 'tsdoc', 'pydoc', 'godoc', 'rustdoc', 'auto'],
-          description: 'Documentation style (default: auto-detect)'
-        },
-        format: { 
-          type: 'string',
-          enum: ['markdown', 'html', 'json', 'plain'],
-          description: 'Output format for documentation'
-        },
-        includeExamples: { type: 'boolean', description: 'Include usage examples' },
-        includeTypes: { type: 'boolean', description: 'Include type information' },
-        verbose: { type: 'boolean', description: 'Generate more detailed documentation' },
-      },
-      required: ['code'],
-    },
-  },
-  {
-    name: 'atlas_explain',
-    description: 'Explain code in plain language. Provides line-by-line explanations, algorithm analysis, complexity analysis, design pattern detection, and beginner-friendly glossary.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        code: { type: 'string', description: 'The code to explain' },
-        level: { 
-          type: 'string',
-          enum: ['beginner', 'intermediate', 'expert'],
-          description: 'Explanation detail level'
-        },
-        type: { 
-          type: 'string',
-          enum: ['overview', 'detailed', 'line-by-line', 'algorithm'],
-          description: 'Type of explanation'
-        },
-        language: { type: 'string', description: 'Programming language' },
-        focusArea: { type: 'string', description: 'Specific aspect to focus on' },
-        includeComplexity: { type: 'boolean', description: 'Include Big O complexity analysis' },
-        includePatterns: { type: 'boolean', description: 'Include design pattern detection' },
-      },
-      required: ['code'],
-    },
-  },
-  {
-    name: 'atlas_debug',
-    description: 'Analyze errors and provide debugging assistance. Parses stack traces, identifies root causes, suggests fixes with code examples, and explains common error patterns.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        error: { type: 'string', description: 'The error message' },
-        stackTrace: { type: 'string', description: 'Full stack trace' },
-        code: { type: 'string', description: 'Related code context' },
-        context: { type: 'string', description: 'Additional context about when the error occurs' },
-        language: { type: 'string', description: 'Programming language' },
-        framework: { type: 'string', description: 'Framework in use (React, Express, etc.)' },
-      },
-      required: [],
-    },
-  },
-  {
-    name: 'atlas_think',
-    description: `Advanced sequential thinking for complex problem-solving. Features dynamic branching, hypothesis testing, confidence tracking, and AI-enhanced reasoning.
-
-Use this tool for:
-- Breaking down complex problems step-by-step
-- Multi-path reasoning with branch and merge
-- Hypothesis generation and verification
-- Problems requiring backtracking and revision
-- Building confidence through iterative analysis
-
-Each thought can: question previous steps, branch into alternatives, mark dead ends, propose/verify hypotheses, and merge conclusions.`,
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        thought: { type: 'string', description: 'Your current thinking step' },
-        thoughtNumber: { type: 'number', description: 'Current thought number (1-indexed)' },
-        totalThoughts: { type: 'number', description: 'Estimated total thoughts needed (can adjust)' },
-        nextThoughtNeeded: { type: 'boolean', description: 'Whether another thought step is needed' },
-        isRevision: { type: 'boolean', description: 'Whether this revises previous thinking' },
-        revisesThought: { type: 'number', description: 'Which thought number is being reconsidered' },
-        branchFromThought: { type: 'number', description: 'Thought number to branch from' },
-        branchId: { type: 'string', description: 'Identifier for this branch (e.g., "approach-a")' },
-        mergeBranches: { 
-          type: 'array', 
-          items: { type: 'string' },
-          description: 'Branch IDs to merge conclusions from' 
-        },
-        thoughtType: { 
-          type: 'string',
-          enum: ['analysis', 'hypothesis', 'verification', 'revision', 'synthesis', 'conclusion', 'question', 'exploration', 'backtrack', 'insight'],
-          description: 'Type of thinking step'
-        },
-        confidence: { type: 'number', description: 'Confidence in current reasoning (0-1)' },
-        hypothesis: { type: 'string', description: 'Hypothesis statement when thoughtType is "hypothesis"' },
-        verificationResult: {
-          type: 'string',
-          enum: ['confirmed', 'refuted', 'partial', 'inconclusive'],
-          description: 'Result when verifying a hypothesis'
-        },
-        isDeadEnd: { type: 'boolean', description: 'Mark this path as a dead end' },
-        keyInsight: { type: 'string', description: 'A key realization to remember' },
-        needsMoreThoughts: { type: 'boolean', description: 'If more thoughts needed beyond estimate' },
-        problemContext: { type: 'string', description: 'Description of the problem being solved' },
-        constraints: { 
-          type: 'array', 
-          items: { type: 'string' },
-          description: 'Constraints to consider' 
-        },
-      },
-      required: ['thought', 'thoughtNumber', 'totalThoughts', 'nextThoughtNeeded'],
-    },
-  },
-  {
-    name: 'atlas_providers',
-    description: 'Check available LLM providers and their status.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {},
-      required: [],
-    },
-  },
-  {
-    name: 'atlas_refactor',
-    description: 'AI-powered code refactoring with pattern detection, complexity reduction, SOLID principles enforcement, and automated optimizations. Detects code smells, applies design patterns, and modernizes code.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        code: { type: 'string', description: 'The code to refactor' },
-        language: { type: 'string', description: 'Programming language' },
-        filePath: { type: 'string', description: 'Optional file path for context' },
-        targets: {
-          type: 'array',
-          items: {
-            type: 'string',
-            enum: ['complexity', 'duplication', 'naming', 'structure', 'performance', 'solid', 'patterns', 'types', 'async', 'functional', 'deadcode'],
-          },
-          description: 'Specific refactoring targets'
-        },
-        maxComplexity: { type: 'number', description: 'Target cyclomatic complexity (default: 10)' },
-        enforceSOLID: { type: 'boolean', description: 'Enforce SOLID principles (default: true)' },
-        preserveBehavior: { type: 'boolean', description: 'Ensure no behavior changes (default: true)' },
-        addTypes: { type: 'boolean', description: 'Add TypeScript types if missing' },
-        modernize: { type: 'boolean', description: 'Update to latest language features' },
-        projectContext: { type: 'string', description: 'Additional project context' },
-        dependencies: { type: 'array', items: { type: 'string' }, description: 'Project dependencies' },
-      },
-      required: ['code', 'language'],
-    },
-  },
-  {
-    name: 'atlas_profiler',
-    description: 'Performance profiling and Big-O analysis. Analyzes time/space complexity, identifies CPU/memory/IO hotspots, detects memory leaks, and generates optimization suggestions with benchmark code.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        code: { type: 'string', description: 'The code to profile' },
-        language: { type: 'string', description: 'Programming language' },
-        filePath: { type: 'string', description: 'Optional file path' },
-        analyzeTime: { type: 'boolean', description: 'Analyze time complexity (default: true)' },
-        analyzeSpace: { type: 'boolean', description: 'Analyze space complexity (default: true)' },
-        detectLeaks: { type: 'boolean', description: 'Detect memory leaks (default: true)' },
-        identifyHotspots: { type: 'boolean', description: 'Identify performance hotspots (default: true)' },
-        generateBenchmark: { type: 'boolean', description: 'Generate benchmark code' },
-        inputSizes: { type: 'array', items: { type: 'number' }, description: 'Input sizes for Big-O analysis' },
-        expectedInputSize: { type: 'string', enum: ['small', 'medium', 'large', 'huge'], description: 'Expected input size' },
-        constraints: { type: 'array', items: { type: 'string' }, description: 'Performance constraints' },
-      },
-      required: ['code', 'language'],
-    },
-  },
-  {
-    name: 'atlas_dependencies',
-    description: 'Analyzes the npm dependencies of a project: dependency graph, circular and unused packages, licenses and installed size, known vulnerabilities (npm audit) and newer versions (npm outdated).',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        projectPath: { type: 'string', description: 'Path to project root' },
-        checkSecurity: { type: 'boolean', description: 'Check for known vulnerabilities with npm audit (default: true)' },
-        checkLicenses: { type: 'boolean', description: 'Report package licenses (default: true)' },
-        findUnused: { type: 'boolean', description: 'Find unused dependencies (default: true)' },
-        analyzeBundleSize: { type: 'boolean', description: 'Report installed package sizes (default: true)' },
-        suggestUpgrades: { type: 'boolean', description: 'Check for newer versions with npm outdated (default: true)' },
-      },
-      required: ['projectPath'],
-    },
-  },
-  {
-    name: 'atlas_review',
-    description: 'AI code review assistant with multi-dimensional quality analysis: code quality, security, performance, architecture, testing, and documentation. Provides grades, detailed findings, and actionable suggestions.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        code: { type: 'string', description: 'The code to review' },
-        language: { type: 'string', description: 'Programming language' },
-        filePath: { type: 'string', description: 'Optional file path' },
-        checkQuality: { type: 'boolean', description: 'Check code quality (default: true)' },
-        checkSecurity: { type: 'boolean', description: 'Check security (default: true)' },
-        checkPerformance: { type: 'boolean', description: 'Check performance (default: true)' },
-        checkArchitecture: { type: 'boolean', description: 'Check architecture (default: true)' },
-        checkTests: { type: 'boolean', description: 'Check test coverage (default: false)' },
-        checkDocumentation: { type: 'boolean', description: 'Check documentation (default: true)' },
-        framework: { type: 'string', description: 'Framework being used' },
-        teamStandards: { type: 'string', description: 'Team coding standards' },
-        pullRequestContext: { type: 'string', description: 'PR context for review' },
-        changedFiles: { type: 'array', items: { type: 'string' }, description: 'Files changed in PR' },
-      },
-      required: ['code', 'language'],
-    },
-  },
-  {
-    name: 'atlas_dashboard',
-    description: 'Writes an HTML dashboard of project metrics: code complexity, test coverage (from an existing coverage report), dependencies, known vulnerabilities, build output size and git activity.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        projectPath: { type: 'string', description: 'Path to project root' },
-        outputPath: { type: 'string', description: 'Output path for HTML file' },
-        includeComplexity: { type: 'boolean', description: 'Include complexity metrics' },
-        includeCoverage: { type: 'boolean', description: 'Include coverage metrics' },
-        includeDependencies: { type: 'boolean', description: 'Include dependency analysis' },
-        includeSecurity: { type: 'boolean', description: 'Include security metrics' },
-        includePerformance: { type: 'boolean', description: 'Include build output size' },
-        includeGitStats: { type: 'boolean', description: 'Include git statistics' },
-        title: { type: 'string', description: 'Dashboard title' },
-        theme: { type: 'string', enum: ['light', 'dark', 'auto'], description: 'Dashboard theme' },
-        refreshInterval: { type: 'number', description: 'Auto-refresh interval in seconds' },
-      },
-      required: ['projectPath'],
-    },
-  },
-  {
-    name: 'atlas_ui_ux_designer',
-    description: 'Advanced UI/UX designer that finds best design inspirations from the internet and generates production-ready code. Provides multiple design options with images, code generation, and accessibility guidance.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        requirements: { type: 'string', description: 'UI/UX requirements and design goals' },
-        componentType: { 
-          type: 'string',
-          enum: ['button', 'card', 'form', 'navbar', 'hero', 'dashboard', 'modal', 'sidebar', 'footer', 'custom'],
-          description: 'Type of component to design'
-        },
-        framework: { 
-          type: 'string',
-          enum: ['react', 'vue', 'html', 'svelte', 'angular'],
-          description: 'Target framework for code generation'
-        },
-        colorScheme: { 
-          type: 'string',
-          enum: ['light', 'dark', 'auto'],
-          description: 'Color scheme preference'
-        },
-        inspiration: { 
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Design patterns to draw inspiration from (e.g., "glassmorphism", "minimalist")'
-        },
-        targetAudience: { type: 'string', description: 'Target audience for the design' },
-        constraints: { 
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Design constraints or limitations'
-        },
-      },
-      required: ['requirements'],
-    },
-  },
-  {
-    name: 'atlas_performance_doctor',
-    description: 'Frontend performance analyzer that detects React/Vue re-render issues, bundle bloat, memory leaks, and provides specific code fixes with estimated improvement percentages.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        code: { type: 'string', description: 'The frontend code to analyze' },
-        framework: { 
-          type: 'string',
-          enum: ['react', 'vue', 'angular', 'svelte', 'next', 'nuxt'],
-          description: 'Frontend framework used'
-        },
-        analysisType: { 
-          type: 'string',
-          enum: ['full', 'render', 'bundle', 'network', 'quick'],
-          description: 'Type of performance analysis to run'
-        },
-        includeFixedCode: { type: 'boolean', description: 'Include auto-fixed code in the report' },
-        targetMetrics: { 
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Specific metrics to focus on'
-        },
-      },
-      required: ['code', 'framework'],
-    },
-  },
-  {
-    name: 'atlas_css_wizard',
-    description: 'CSS architecture analyzer that detects specificity conflicts, generates design tokens, converts between CSS methodologies (BEM, CSS Modules, Tailwind, styled-components), and provides refactored CSS.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        css: { type: 'string', description: 'The CSS code to analyze' },
-        html: { type: 'string', description: 'Optional HTML to find unused classes' },
-        targetMethodology: { 
-          type: 'string',
-          enum: ['bem', 'css-modules', 'tailwind', 'styled-components', 'emotion'],
-          description: 'Target CSS methodology to migrate to'
-        },
-        generateTokens: { type: 'boolean', description: 'Generate design system tokens' },
-        framework: { 
-          type: 'string',
-          enum: ['react', 'vue', 'angular', 'svelte'],
-          description: 'Target framework for code output'
-        },
-      },
-      required: ['css'],
-    },
-  },
-  {
-    name: 'atlas_animation_studio',
-    description: 'Professional animation generator that creates CSS animations, Framer Motion code, GSAP timelines, and micro-interactions. Supports entrance, exit, hover, loading, scroll, and gesture animations with accessibility support.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        type: { 
-          type: 'string',
-          enum: ['entrance', 'exit', 'hover', 'loading', 'scroll', 'gesture', 'transition', 'micro-interaction'],
-          description: 'Type of animation to create'
-        },
-        element: { type: 'string', description: 'Description of the element to animate (button, card, modal, etc.)' },
-        style: { 
-          type: 'string',
-          enum: ['smooth', 'bouncy', 'elastic', 'sharp', 'natural', 'playful'],
-          description: 'Animation style/feel'
-        },
-        duration: { type: 'number', description: 'Animation duration in milliseconds' },
-        library: { 
-          type: 'string',
-          enum: ['css', 'framer-motion', 'gsap', 'react-spring', 'anime-js'],
-          description: 'Animation library to generate code for'
-        },
-        framework: { 
-          type: 'string',
-          enum: ['react', 'vue', 'svelte', 'vanilla'],
-          description: 'Target framework'
-        },
-        includeReducedMotion: { type: 'boolean', description: 'Include prefers-reduced-motion support' },
-      },
-      required: ['type', 'element', 'library'],
-    },
-  },
-  {
-    name: 'atlas_api_helper',
-    description: 'API integration helper that generates TypeScript types from API responses, creates React Query/SWR hooks, generates mock data for testing, builds API clients with interceptors, and creates Zod validation schemas.',
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        endpoints: { 
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] },
-              path: { type: 'string' },
-              description: { type: 'string' },
-              requestBody: { type: 'object' },
-              responseBody: { type: 'object' },
-            },
-            required: ['method', 'path', 'responseBody']
-          },
-          description: 'API endpoints to generate code for'
-        },
-        baseUrl: { type: 'string', description: 'Base URL of the API' },
-        library: { 
-          type: 'string',
-          enum: ['react-query', 'swr', 'axios', 'fetch', 'tanstack-query'],
-          description: 'Data fetching library to use'
-        },
-        generateTypes: { type: 'boolean', description: 'Generate TypeScript types' },
-        generateMocks: { type: 'boolean', description: 'Generate mock data and MSW handlers' },
-        generateZodSchemas: { type: 'boolean', description: 'Generate Zod validation schemas' },
-        authType: { 
-          type: 'string',
-          enum: ['bearer', 'api-key', 'basic', 'oauth2', 'none'],
-          description: 'Authentication type'
-        },
-        framework: { 
-          type: 'string',
-          enum: ['react', 'vue', 'svelte', 'next'],
-          description: 'Target framework'
-        },
-      },
-      required: ['endpoints', 'baseUrl', 'library'],
-    },
-  },
-  // ========================================================================
-  // NEXT-GENERATION REVOLUTIONARY TOOLS
-  // ========================================================================
-  {
-    name: 'atlas_codebase_surgeon',
-    description: `AUTONOMOUS MULTI-FILE SURGICAL REFACTORING ENGINE
-
-Revolutionary capabilities far beyond basic refactoring:
-- Autonomous multi-file refactoring with dependency graph tracking
-- Semantic code transplant (move code between files maintaining all refs)
-- Blast radius analysis before any change
-- Auto-rollback generation for every change
-- Cross-file rename with 100% accuracy
-- Dead code autopsy and elimination across entire codebase
-- Interface extraction across entire codebase
-- Pattern propagation (apply pattern to all similar code)
-- Dry-run mode for safe testing
-
-Use this for surgical precision code modifications that affect multiple files.`,
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        projectPath: { type: 'string', description: 'Path to the project root' },
-        operation: {
-          type: 'object',
-          properties: {
-            type: { 
-              type: 'string',
-              enum: ['transplant', 'rename', 'extract-interface', 'inject-dependency', 
-                     'eliminate-dead-code', 'propagate-pattern', 'split-file', 'merge-files',
-                     'convert-to-typescript', 'apply-design-pattern'],
-              description: 'Type of surgical operation'
-            },
-          },
-          required: ['type'],
-          description: 'Operation specification with type-specific parameters'
-        },
-        targetFiles: { type: 'array', items: { type: 'string' }, description: 'Optional target files to limit scope' },
-        dryRun: { type: 'boolean', description: 'Test without actually modifying files (default: true)' },
-        generateRollback: { type: 'boolean', description: 'Generate rollback script (default: true)' },
-        validateBehavior: { type: 'boolean', description: 'Validate behavior is preserved' },
-        maxChangedFiles: { type: 'number', description: 'Maximum files to change (safety limit)' },
-      },
-      required: ['projectPath', 'operation'],
-    },
-  },
-  {
-    name: 'atlas_bug_oracle',
-    description: `PREDICTIVE BUG DETECTION & RISK ANALYSIS ENGINE
-
-ML-inspired bug prediction capabilities:
-- Predict where bugs are likely to occur BEFORE they happen
-- Calculate bug probability scores for each file/function  
-- Identify high-risk code changes before they cause issues
-- Detect bug-prone patterns (complexity, coupling, churn)
-- Generate pre-emptive test recommendations
-- Track historical bug patterns
-- Provide confidence intervals for predictions
-- Integration with git history for churn analysis
-
-This is NOT a static analyzer - it predicts FUTURE bugs using ML-like heuristics.`,
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        projectPath: { type: 'string', description: 'Path to the project root' },
-        targetFiles: { type: 'array', items: { type: 'string' }, description: 'Specific files to analyze' },
-        analysisDepth: { 
-          type: 'string',
-          enum: ['quick', 'standard', 'deep'],
-          description: 'Analysis depth (affects confidence)' 
-        },
-        includeGitHistory: { type: 'boolean', description: 'Include git churn analysis (default: true)' },
-        timeRange: { 
-          type: 'object',
-          properties: {
-            startDate: { type: 'string' },
-            endDate: { type: 'string' },
-          },
-          description: 'Time range for historical analysis'
-        },
-        customPatterns: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              name: { type: 'string' },
-              regex: { type: 'string' },
-              severity: { type: 'string', enum: ['critical', 'high', 'medium', 'low'] },
-              description: { type: 'string' },
-            },
-          },
-          description: 'Custom bug patterns to detect'
-        },
-      },
-      required: ['projectPath'],
-    },
-  },
-  {
-    name: 'atlas_code_whisperer',
-    description: `INTELLIGENT CODE COMPLETION & PREDICTION ENGINE
-
-Next-generation code completion that goes far beyond basic autocomplete:
-- Predict entire code blocks, not just single lines
-- Learn from codebase patterns and conventions
-- Context-aware suggestions based on project architecture
-- Multi-file aware completions (knows about related files)
-- Intent prediction (what are you trying to accomplish?)
-- Smart imports/dependency suggestions
-- API usage pattern completion
-- Error-resistant suggestions (predicts and avoids bugs)
-- Style-matched code generation
-- Natural language to code translation
-
-Use for intelligent code generation that understands your project's DNA.`,
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        projectPath: { type: 'string', description: 'Path to the project root' },
-        currentFile: { type: 'string', description: 'Current file being edited' },
-        cursorPosition: { 
-          type: 'object',
-          properties: {
-            line: { type: 'number' },
-            column: { type: 'number' },
-          },
-          required: ['line', 'column'],
-          description: 'Cursor position for completion'
-        },
-        prefix: { type: 'string', description: 'Code before cursor' },
-        suffix: { type: 'string', description: 'Code after cursor (optional)' },
-        intent: { type: 'string', description: 'Natural language description of what you want' },
-        mode: { 
-          type: 'string',
-          enum: ['complete', 'generate', 'transform', 'explain', 'fix'],
-          description: 'Completion mode'
-        },
-        context: {
-          type: 'object',
-          properties: {
-            openFiles: { type: 'array', items: { type: 'string' } },
-            recentEdits: { type: 'array', items: { type: 'string' } },
-            errorMessages: { type: 'array', items: { type: 'string' } },
-            testContext: { type: 'string' },
-          },
-          description: 'Additional context for better suggestions'
-        },
-        options: {
-          type: 'object',
-          properties: {
-            maxSuggestions: { type: 'number' },
-            creativityLevel: { type: 'string', enum: ['conservative', 'balanced', 'creative'] },
-            includeExplanation: { type: 'boolean' },
-            respectExistingStyle: { type: 'boolean' },
-          },
-        },
-      },
-      required: ['projectPath', 'currentFile', 'cursorPosition', 'prefix', 'mode'],
-    },
-  },
-  {
-    name: 'atlas_tech_debt_quantifier',
-    description: `FINANCIAL TECH DEBT ANALYSIS ENGINE
-
-Calculate the ACTUAL COST of technical debt in dollars:
-- Calculate actual monetary cost of technical debt
-- Estimate time to fix each debt item
-- Priority ranking with ROI calculations
-- Track debt accumulation over time with compound interest model
-- Predict future maintenance burden
-- Cost-benefit analysis for refactoring decisions
-- Team velocity impact estimation
-- Breaking point prediction (when debt becomes critical)
-
-Get executive-level financial reports on technical debt to justify refactoring budgets.`,
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        projectPath: { type: 'string', description: 'Path to the project root' },
-        teamSize: { type: 'number', description: 'Number of developers on the team' },
-        hourlyRate: { type: 'number', description: 'Developer hourly rate (for cost calculation)' },
-        sprintLength: { type: 'number', description: 'Days per sprint' },
-        targetFiles: { type: 'array', items: { type: 'string' }, description: 'Files to analyze' },
-        includeProjections: { type: 'boolean', description: 'Include future debt projections (default: true)' },
-      },
-      required: ['projectPath'],
-    },
-  },
-  {
-    name: 'atlas_semantic_search',
-    description: `INTELLIGENT SEMANTIC CODE SEARCH ENGINE
-
-Search code by MEANING, not just keywords:
-- Search by meaning, not just text matching
-- Understand code intent and functionality
-- Find similar code patterns across the codebase
-- Discover code by behavior description
-- Cross-language semantic matching
-- Find usage examples of patterns
-- Semantic code clone detection
-- Intent-based API discovery
-- Natural language queries like "find all authentication code"
-
-Ask questions in plain English and find the code that matches the intent.`,
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        projectPath: { type: 'string', description: 'Path to the project root' },
-        query: { type: 'string', description: 'Natural language query or code snippet to search for' },
-        queryType: { 
-          type: 'string',
-          enum: ['natural-language', 'code-snippet', 'pattern', 'behavior'],
-          description: 'Type of query (default: natural-language)'
-        },
-        filters: {
-          type: 'object',
-          properties: {
-            fileTypes: { type: 'array', items: { type: 'string' }, description: 'File extensions to search (e.g., [".ts", ".js"])' },
-            directories: { type: 'array', items: { type: 'string' }, description: 'Directories to search in' },
-            excludeTests: { type: 'boolean', description: 'Exclude test files' },
-            minSimilarity: { type: 'number', description: 'Minimum similarity score (0-1)' },
-          },
-        },
-        maxResults: { type: 'number', description: 'Maximum results to return (default: 20)' },
-        includeContext: { type: 'boolean', description: 'Include code context around matches' },
-      },
-      required: ['projectPath', 'query'],
-    },
-  },
-  {
-    name: 'atlas_smart_merge',
-    description: `AI-POWERED MERGE CONFLICT RESOLUTION
-
-Automatically resolve merge conflicts using AI:
-- Automatically resolve merge conflicts using AI
-- Understand code intent from both branches
-- Detect semantic conflicts (not just textual)
-- Preserve functionality from both sides when possible
-- Generate test cases for merged code
-- Confidence scoring for auto-resolutions
-- Interactive suggestions for manual review
-- Integration with git workflow
-
-Never waste hours on merge conflicts again - let AI handle them.`,
-    inputSchema: {
-      type: 'object' as const,
-      properties: {
-        projectPath: { type: 'string', description: 'Path to the git repository root' },
-        conflictedFiles: { 
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Specific conflicted files (auto-detected if not provided)' 
-        },
-        autoResolve: { type: 'boolean', description: 'Automatically apply resolutions (default: false)' },
-        confidenceThreshold: { 
-          type: 'number',
-          description: 'Minimum confidence for auto-resolution (0-1, default: 0.7)' 
-        },
-        preserveBothWhenUnsure: { type: 'boolean', description: 'Keep both versions when uncertain' },
-        generateTests: { type: 'boolean', description: 'Generate test suggestions for resolved conflicts' },
-      },
-      required: ['projectPath'],
-    },
-  },
-  // AI Enhancement Tools
-  memoryBankTool,
-  selfValidatorTool,
-  contextPrioritizerTool,
-  errorPredictorTool,
-  patternLearnerTool,
-  executionSandboxTool,
-  confidenceScorerTool,
-];
+import { handleMemoryBank } from './tools/memory-bank.js';
+import { handleSelfValidator } from './tools/self-validator.js';
+import { handleContextPrioritizer } from './tools/context-prioritizer.js';
+import { handleErrorPredictor } from './tools/error-predictor.js';
+import { handlePatternLearner } from './tools/pattern-learner.js';
+import { handleExecutionSandbox } from './tools/execution-sandbox.js';
+import { handleConfidenceScorer } from './tools/confidence-scorer.js';
 
 // ============================================================================
 // Helper Functions for MCP Tool Adapters
 // ============================================================================
+
+/** Longest part of a requested file to return */
+const MAX_FILE_LINES = 400;
 
 /**
  * Build a minimal PipelineContext from MCP tool inputs
@@ -1014,19 +173,42 @@ async function buildMinimalContext(
 }
 
 /**
+ * Read files the caller asked for. Files outside the project are refused.
+ */
+async function readProjectFiles(projectPath: string, files: string[]): Promise<CodeSnippet[]> {
+  const root = path.resolve(projectPath);
+  return Promise.all(files.map(async file => {
+    const absolute = path.resolve(root, file);
+    const relative = path.relative(root, absolute);
+    if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
+      throw new McpError(ErrorCode.InvalidParams, `Not a file in the project: ${file}`);
+    }
+    const lines = (await readFile(absolute, 'utf-8')).split('\n');
+    const shown = lines.slice(0, MAX_FILE_LINES);
+    return {
+      content: shown.join('\n') + (lines.length > shown.length ? `\n[${lines.length - shown.length} more lines]` : ''),
+      filePath: relative,
+      language: path.extname(relative).slice(1) || 'text',
+      lineRange: { start: 1, end: shown.length },
+      relevance: 1.0,
+    };
+  }));
+}
+
+/**
  * Create a SolutionVariant from user-provided code
  */
-function createVariantFromCode(code: string, language?: string): SolutionVariant {
+function createVariantFromCode(code: string, language?: string, focus?: string[]): SolutionVariant {
   return {
     id: 'user-input',
     label: 'A',
     content: code,
-    approach: 'User-provided code',
+    approach: language ? `User-provided ${language} code` : 'User-provided code',
     tradeoffs: {
       pros: ['Direct user input'],
       cons: ['May need optimization'],
     },
-    useCase: 'User-provided code for analysis',
+    useCase: focus?.length ? `Pay most attention to: ${focus.join(', ')}` : 'User-provided code for analysis',
   };
 }
 
@@ -1084,7 +266,8 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
         const intent = await analyzeIntent(query ?? 'analyze project context');
         const gitContext = await getGitContext(projectPath);
         const result = await buildContext(intent, projectPath, gitContext ?? undefined);
-        return result;
+        const files = await readProjectFiles(projectPath, z.array(z.string()).optional().parse(args['filePaths']) ?? []);
+        return { ...result, codeSnippets: [...files, ...result.codeSnippets] };
       }
 
       case 'atlas_git': {
@@ -1092,7 +275,9 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
         const maxCommits = (args['maxCommits'] as number) ?? 50;
         // getGitContext takes repoPath and commitLimit number
         const result = await getGitContext(repoPath, maxCommits);
-        return result;
+        const filePath = z.string().optional().parse(args['filePath']);
+        if (!result) throw new McpError(ErrorCode.InvalidParams, `Not a git repository: ${repoPath}`);
+        return filePath ? { ...result, fileHistory: await getFileHistory(repoPath, filePath, maxCommits) } : result;
       }
 
       case 'atlas_decompose': {
@@ -1108,8 +293,10 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
         const task = z.string().parse(args['task']);
         const contextStr = args['context'] as string | undefined;
         const numVariants = (args['numVariants'] as number) ?? 3;
+        const language = args['language'] as string | undefined;
         // Build context and decomposition for generateVariants
-        const context = await buildMinimalContext(task, undefined, contextStr);
+        const context = await buildMinimalContext(
+          task, undefined, [language && `Programming language: ${language}`, contextStr].filter(Boolean).join('\n') || undefined);
         const decomposition = await decomposeTask(context);
         const result = await generateVariants(context, decomposition, numVariants);
         return result;
@@ -1119,7 +306,7 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
         const code = z.string().parse(args['code']);
         const language = args['language'] as string | undefined;
         // Build a proper SolutionVariant structure for critiqueVariants
-        const variants: SolutionVariant[] = [createVariantFromCode(code, language)];
+        const variants: SolutionVariant[] = [createVariantFromCode(code, language, z.array(z.string()).optional().parse(args['focus']))];
         const result = await critiqueVariants(variants);
         return result;
       }
@@ -1131,6 +318,9 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
         // Build proper structures for optimizeVariant
         const variant = createVariantFromCode(code, language);
         const critique = createCritiqueFromFeedback(variant.id, critiqueStr);
+        if (args['preserveApi'] !== false) {
+          critique.suggestions = [...critique.suggestions, 'Keep function names, parameters and exports unchanged'];
+        }
         const result = await optimizeVariant(variant, critique);
         return result;
       }
@@ -1163,6 +353,8 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
           language,
           framework,
           testType,
+          functionName: args['functionName'] as string | undefined,
+          context: args['context'] as string | undefined,
         });
         return result;
       }
@@ -1175,7 +367,10 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
         const result = await generateDocumentation(code, {
           language,
           style,
+          format: args['format'] as 'markdown' | 'html' | 'json' | 'plain' | undefined,
           includeExamples,
+          includeTypes: args['includeTypes'] as boolean | undefined,
+          verbose: args['verbose'] as boolean | undefined,
         });
         return result;
       }
@@ -1239,8 +434,6 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
           thoughtNumber,
           totalThoughts,
           nextThoughtNeeded,
-          isRevision: args['isRevision'] as boolean | undefined,
-          revisesThought: args['revisesThought'] as number | undefined,
           branchFromThought: args['branchFromThought'] as number | undefined,
           branchId: args['branchId'] as string | undefined,
           mergeBranches: args['mergeBranches'] as string[] | undefined,
@@ -1250,9 +443,7 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
           verificationResult: args['verificationResult'] as any,
           isDeadEnd: args['isDeadEnd'] as boolean | undefined,
           keyInsight: args['keyInsight'] as string | undefined,
-          needsMoreThoughts: args['needsMoreThoughts'] as boolean | undefined,
           problemContext,
-          constraints: args['constraints'] as string[] | undefined,
         });
         return result;
       }
@@ -1380,7 +571,6 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
           framework: z.enum(['react', 'vue', 'angular', 'svelte', 'next', 'nuxt']).parse(args['framework']),
           analysisType: args['analysisType'] as any,
           includeFixedCode: args['includeFixedCode'] as boolean | undefined,
-          targetMetrics: args['targetMetrics'] as string[] | undefined,
         });
         return result;
       }
@@ -1430,18 +620,13 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
       }
 
       // ========================================================================
-      // NEXT-GENERATION REVOLUTIONARY TOOL HANDLERS
+      // Project-wide tools
       // ========================================================================
 
       case 'atlas_codebase_surgeon': {
         const result = await performSurgery({
           projectPath: z.string().parse(args['projectPath']),
           operation: args['operation'] as any,
-          targetFiles: args['targetFiles'] as string[] | undefined,
-          dryRun: args['dryRun'] as boolean | undefined,
-          generateRollback: args['generateRollback'] as boolean | undefined,
-          validateBehavior: args['validateBehavior'] as boolean | undefined,
-          maxChangedFiles: args['maxChangedFiles'] as number | undefined,
         });
         return result;
       }
@@ -1452,7 +637,6 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
           targetFiles: args['targetFiles'] as string[] | undefined,
           analysisDepth: args['analysisDepth'] as any,
           includeGitHistory: args['includeGitHistory'] as boolean | undefined,
-          timeRange: args['timeRange'] as any,
           customPatterns: args['customPatterns'] as any,
         });
         return result;
@@ -1462,7 +646,6 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
         const result = await whisperCode({
           projectPath: z.string().parse(args['projectPath']),
           currentFile: z.string().parse(args['currentFile']),
-          cursorPosition: args['cursorPosition'] as any,
           prefix: z.string().parse(args['prefix']),
           suffix: args['suffix'] as string | undefined,
           intent: args['intent'] as string | undefined,
@@ -1478,7 +661,6 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
           projectPath: z.string().parse(args['projectPath']),
           teamSize: args['teamSize'] as number | undefined,
           hourlyRate: args['hourlyRate'] as number | undefined,
-          sprintLength: args['sprintLength'] as number | undefined,
           targetFiles: args['targetFiles'] as string[] | undefined,
           includeProjections: args['includeProjections'] as boolean | undefined,
         });
@@ -1492,7 +674,6 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
           queryType: args['queryType'] as any,
           filters: args['filters'] as any,
           maxResults: args['maxResults'] as number | undefined,
-          includeContext: args['includeContext'] as boolean | undefined,
         });
         return result;
       }
@@ -1503,8 +684,6 @@ async function handleTool(name: string, args: Record<string, unknown>): Promise<
           conflictedFiles: args['conflictedFiles'] as string[] | undefined,
           autoResolve: args['autoResolve'] as boolean | undefined,
           confidenceThreshold: args['confidenceThreshold'] as number | undefined,
-          preserveBothWhenUnsure: args['preserveBothWhenUnsure'] as boolean | undefined,
-          generateTests: args['generateTests'] as boolean | undefined,
         });
         return result;
       }
@@ -1561,7 +740,7 @@ async function main(): Promise<void> {
   const server = new Server(
     {
       name: 'atlas-mcp-server',
-      version: '1.0.0',
+      version: VERSION,
     },
     {
       capabilities: {
@@ -1573,14 +752,22 @@ async function main(): Promise<void> {
   // Register the server instance for Sampling capabilities
   setMcpServerInstance(server);
 
+  const { tools, unknown } = selectTools(process.env['ATLAS_TOOLS']);
+  if (unknown.length > 0) {
+    console.error(`ATLAS_TOOLS: unknown tools ignored: ${unknown.join(', ')}`);
+  }
+
   // List available tools
   server.setRequestHandler(ListToolsRequestSchema, async () => {
-    return { tools: TOOLS };
+    return { tools };
   });
 
   // Handle tool calls
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params;
+    if (!tools.some(tool => tool.name === name)) {
+      throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
+    }
 
     try {
       const result = await handleTool(name, (args ?? {}) as Record<string, unknown>);

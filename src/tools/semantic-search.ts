@@ -40,7 +40,6 @@ export interface SemanticSearchRequest {
     minSimilarity?: number;
   };
   maxResults?: number;
-  includeContext?: boolean;
 }
 
 export interface SearchResult {
@@ -267,6 +266,12 @@ function calculateStructureSimilarity(s1: CodeStructure, s2: CodeStructure): num
 // Search Functions
 // ============================================================================
 
+/** Files searched unless the caller names other types */
+const CODE_FILES = [
+  '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.svelte', '.py', '.go', '.rs', '.java', '.kt', '.cs',
+  '.rb', '.php', '.swift', '.c', '.h', '.cc', '.cpp', '.hpp', '.scala', '.sh', '.sql',
+];
+
 /**
  * Search files semantically
  */
@@ -277,6 +282,9 @@ async function searchFiles(
   maxResults: number
 ): Promise<SearchResult[]> {
   const results: SearchResult[] = [];
+  const directories = filters.directories?.map(d => path.normalize(d).replace(/[\\/]+$/, '')).filter(d => d !== '.');
+  const isInside = (child: string, parent: string) => child === parent || child.startsWith(parent + path.sep);
+  const fileTypes = filters.fileTypes?.map(type => (type.startsWith('.') ? type : `.${type}`)) ?? CODE_FILES;
   
   // Find files to search
   async function findFiles(dir: string): Promise<string[]> {
@@ -287,8 +295,8 @@ async function searchFiles(
         const fullPath = path.join(dir, entry.name);
         const relPath = path.relative(projectPath, fullPath);
         
-        // Apply directory filters
-        if (filters.directories && !filters.directories.some(d => relPath.startsWith(d))) {
+        // Apply directory filters. A parent of a wanted directory is still searched for it.
+        if (directories?.length && !directories.some(d => isInside(relPath, d) || (entry.isDirectory() && isInside(d, relPath)))) {
           continue;
         }
         
@@ -297,7 +305,7 @@ async function searchFiles(
         } else if (entry.isFile()) {
           // Apply file type filters
           const ext = path.extname(entry.name);
-          if (!filters.fileTypes || filters.fileTypes.includes(ext)) {
+          if (fileTypes.includes(ext)) {
             // Exclude tests if requested
             if (filters.excludeTests && (entry.name.includes('.test.') || entry.name.includes('.spec.'))) {
               continue;
@@ -327,7 +335,7 @@ async function searchFiles(
         const features = extractSemanticFeatures(chunk.code);
         const similarity = calculateSemanticSimilarity(queryFeatures, features);
         
-        if (similarity >= (filters.minSimilarity || 0.3)) {
+        if (similarity >= (filters.minSimilarity ?? 0.3)) {
           const matchType = similarity > 0.8 ? 'exact' :
                            similarity > 0.6 ? 'semantic' :
                            similarity > 0.4 ? 'pattern' : 'behavioral';

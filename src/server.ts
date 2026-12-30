@@ -19,7 +19,7 @@ import type { PipelineRequest, ServerConfig } from './types.js';
 import { PipelineRequestSchema, createSessionId } from './types.js';
 import { executePipeline, executeLightPipeline, validateRequest, getPipelineStatus } from './pipeline.js';
 import { getOllamaClient } from './tools/ollama.js';
-import { logger, generateId, nowISO } from './utils.js';
+import { logger, generateId, nowISO, VERSION } from './utils.js';
 
 // ============================================================================
 // Configuration
@@ -146,7 +146,7 @@ async function healthHandler(
 
   reply.status(ollamaHealthy ? 200 : 503).send({
     status,
-    version: '1.0.0',
+    version: VERSION,
     timestamp: nowISO(),
     services: {
       ollama: ollamaHealthy,
@@ -283,7 +283,7 @@ async function infoHandler(
 
   reply.send({
     name: 'atlas-server',
-    version: '1.0.0',
+    version: VERSION,
     description: 'Multi-stage AI pipeline server with Ollama integration',
     endpoints: {
       health: 'GET /health',

@@ -4,38 +4,6 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 
-export const executionSandboxTool = {
-  name: 'atlas_execution_sandbox',
-  description: 'Runs a JavaScript, TypeScript or Python snippet in a temporary directory with a timeout, and returns its output. Not a security sandbox: the code runs with the permissions of the current user.',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      code: {
-        type: 'string',
-        description: 'Code to execute'
-      },
-      language: {
-        type: 'string',
-        enum: ['javascript', 'typescript', 'python'],
-        description: 'Programming language'
-      },
-      timeout: {
-        type: 'number',
-        description: 'Execution timeout in milliseconds (default: 5000, max: 30000)'
-      },
-      input: {
-        type: 'string',
-        description: 'Input data for the code'
-      },
-      expectation: {
-        type: 'string',
-        description: 'Expected output or behavior'
-      }
-    },
-    required: ['code', 'language']
-  }
-};
-
 export async function handleExecutionSandbox(args: any) {
   const { code, language, timeout = 5000, input = '', expectation } = args;
 

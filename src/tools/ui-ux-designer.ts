@@ -43,11 +43,9 @@ export interface DesignOption {
   name: string;
   description: string;
   inspirationSource: string;
-  imageUrl: string;
   imageBase64?: string;
   features: string[];
   designPattern: string;
-  popularity: number; // 1-10
   difficulty: 'easy' | 'medium' | 'hard';
 }
 
@@ -116,10 +114,6 @@ const UIDesignRequestSchema = z.object({
 const designCache = new LRUCache<string, DesignOption[]>(50, 3600000); // 1 hour TTL
 const generationCache = new LRUCache<string, GeneratedComponent>(30, 1800000); // 30 min TTL
 
-function getCacheKey(requirements: string, type?: string): string {
-  return `${requirements.toLowerCase().slice(0, 50)}-${type || 'all'}`;
-}
-
 // ============================================================================
 // Main Design Analysis
 // ============================================================================
@@ -146,7 +140,7 @@ export async function designUI(request: UIDesignRequest): Promise<UIDesignAnalys
   );
 
   // Get design options (with caching)
-  const cacheKey = getCacheKey(request.requirements, request.componentType);
+  const cacheKey = JSON.stringify(request);
   let designOptions = designCache.get(cacheKey);
 
   if (!designOptions) {
@@ -234,6 +228,7 @@ Component Type: ${request.componentType || 'custom'}
 Target Audience: ${request.targetAudience || 'general'}
 Inspiration Styles: ${request.inspiration?.join(', ') || 'modern, clean, professional'}
 Color Scheme: ${request.colorScheme || 'auto'}
+Constraints: ${request.constraints?.join('; ') || 'none'}
 
 For each design, provide in JSON:
 {
@@ -243,7 +238,6 @@ For each design, provide in JSON:
   "inspirationSource": "Where this style comes from",
   "features": ["feature1", "feature2"],
   "designPattern": "Material Design / Glassmorphism / Minimalist / etc",
-  "popularity": 8,
   "difficulty": "easy|medium|hard"
 }
 
@@ -252,11 +246,7 @@ Ensure diversity in design patterns and difficulty levels.`;
     const result = await provider.completeJson<DesignOption[]>(prompt);
 
     if (result.data && Array.isArray(result.data)) {
-      // Add image URLs based on design patterns
-      return result.data.map((design, idx) => ({
-        ...design,
-        imageUrl: generateDesignImageUrl(design, idx),
-      }));
+      return result.data;
     }
   } catch (error) {
     logger.warn(
@@ -278,22 +268,7 @@ function generateHeuristicDesignOptions(request: UIDesignRequest): DesignOption[
   return baseDesigns.map((template, idx) => ({
     ...template,
     id: `design-${idx + 1}`,
-    imageUrl: generateDesignImageUrl(template, idx),
-    popularity: Math.floor(Math.random() * 3) + 7, // 7-10
   }));
-}
-
-/**
- * Generate design image URL (placeholder or real)
- */
-function generateDesignImageUrl(design: Partial<DesignOption>, index: number): string {
-  const patterns = design.designPattern?.toLowerCase() || 'modern';
-  
-  // Use placeholder image service with design parameters
-  const encodedPattern = encodeURIComponent(patterns);
-  
-  // Return a placeholder that represents the design
-  return `https://via.placeholder.com/400x300?text=${encodedPattern}+Design+${index + 1}`;
 }
 
 // ============================================================================

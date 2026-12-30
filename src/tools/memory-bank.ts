@@ -18,51 +18,6 @@ const MemoryStorageSchema = z.object({
   lastUpdated: z.string()
 });
 
-export const memoryBankTool = {
-  name: 'atlas_memory_bank',
-  description: 'Long-term memory storage across sessions. Store and retrieve important context, decisions, patterns, and learnings. Supports tagging, importance scoring, and semantic search.',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      action: {
-        type: 'string',
-        enum: ['store', 'retrieve', 'search', 'list', 'clear'],
-        description: 'Action to perform: store new memory, retrieve by key, search by query, list all, or clear memories'
-      },
-      key: {
-        type: 'string',
-        description: 'Unique identifier for the memory (required for store/retrieve)'
-      },
-      value: {
-        type: 'string',
-        description: 'Content to store (required for store action)'
-      },
-      context: {
-        type: 'string',
-        description: 'Context about this memory (e.g., project name, file path)'
-      },
-      tags: {
-        type: 'array',
-        items: { type: 'string' },
-        description: 'Tags for categorization'
-      },
-      importance: {
-        type: 'number',
-        description: 'Importance rating 1-10 (default: 5)'
-      },
-      query: {
-        type: 'string',
-        description: 'Search query for semantic search'
-      },
-      limit: {
-        type: 'number',
-        description: 'Maximum results to return (default: 10)'
-      }
-    },
-    required: ['action']
-  }
-};
-
 export async function handleMemoryBank(args: any) {
   const memoryPath = path.join(process.cwd(), '.atlas', 'memory-bank.json');
   

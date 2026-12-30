@@ -215,7 +215,10 @@ export async function refactorCode(options: RefactorOptions): Promise<RefactorRe
   
   // Validate input
   const validated = validateInput(RefactorOptionsSchema, options);
-  const { code, language, filePath, targets = [], maxComplexity = 10, enforceSOLID = true } = validated;
+  const {
+    code, language, filePath, targets = [], maxComplexity = 10, enforceSOLID = true,
+    preserveBehavior = true, addTypes = true, modernize = true, projectContext, dependencies = [],
+  } = validated;
 
   logger.info({ language, targets, filePath }, 'Starting code refactoring');
 
@@ -256,19 +259,19 @@ ${patterns.length > 0 ? patterns.map(p => `- ${p}`).join('\n') : '- No design pa
 **Refactoring Targets:** ${targetsStr}
 **Max Complexity Target:** ${maxComplexity}
 **Enforce SOLID Principles:** ${enforceSOLID ? 'Yes' : 'No'}
-
+${filePath ? `**File:** ${filePath}\n` : ''}${projectContext ? `**Project Context:** ${projectContext}\n` : ''}${dependencies.length > 0 ? `**Available Dependencies:** ${dependencies.join(', ')}\n` : ''}
 **Instructions:**
 1. Refactor the code to improve:
    - Readability and maintainability
    - Performance where applicable
-   - Type safety (add types if missing)
+${addTypes ? '   - Type safety (add types if missing)' : '   - Do not add type annotations'}
    - Follow SOLID principles ${enforceSOLID ? '(strictly)' : '(loosely)'}
    - Reduce cyclomatic complexity to ${maxComplexity} or below
 2. Add descriptive comments for complex logic
-3. Use modern ${language} features and best practices
+3. ${modernize ? `Use modern ${language} features and best practices` : 'Keep the current language level and syntax style'}
 4. Extract reusable functions/classes
 5. Remove code duplication
-6. Preserve original behavior exactly
+6. ${preserveBehavior ? 'Preserve original behavior exactly' : 'Behavior may change where that improves the code; list every such change'}
 
 **Provide:**
 1. The refactored code

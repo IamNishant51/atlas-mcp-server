@@ -7,16 +7,23 @@
     "url": "https://github.com/IamNishant51/atlas-mcp-server",
     "source": "github"
   },
-  "version": "1.0.34",
+  "version": "1.0.35",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "atlas-pipeline-mcp",
-      "version": "1.0.34",
+      "version": "1.0.35",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
+        {
+          "description": "Tools to load: all (default), core, or names separated by commas",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "ATLAS_TOOLS"
+        },
         {
           "description": "Your Ollama base URL (default: http://localhost:11434)",
           "isRequired": false,

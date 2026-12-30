@@ -1,37 +1,6 @@
 import { z } from 'zod';
 import { getActiveProvider, isNoLLMMode, modelRequired } from '../providers/llm-provider.js';
 
-export const selfValidatorTool = {
-  name: 'atlas_self_validator',
-  description: 'Validates code, suggestions, or solutions before presenting them. Checks for syntax errors, logic flaws, security issues, edge cases, and provides confidence scoring.',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      code: {
-        type: 'string',
-        description: 'Code to validate'
-      },
-      language: {
-        type: 'string',
-        description: 'Programming language (typescript, javascript, python, etc.)'
-      },
-      context: {
-        type: 'string',
-        description: 'Additional context about what the code should do'
-      },
-      checkTypes: {
-        type: 'array',
-        items: { 
-          type: 'string',
-          enum: ['syntax', 'logic', 'security', 'performance', 'edge-cases', 'best-practices']
-        },
-        description: 'Types of validation to perform (default: all)'
-      }
-    },
-    required: ['code']
-  }
-};
-
 export async function handleSelfValidator(args: any) {
   const { code, language = 'unknown', context = '', checkTypes = ['syntax', 'logic', 'security', 'performance', 'edge-cases', 'best-practices'] } = args;
 
