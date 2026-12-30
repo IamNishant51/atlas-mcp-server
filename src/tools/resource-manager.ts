@@ -121,6 +121,8 @@ export class ResourceManager {
     this.cleanupTimer = setInterval(() => {
       this.performCleanup(maxIdleTimeMs, maxResources);
     }, cleanupIntervalMs);
+    // Don't keep the server running after the client disconnects
+    this.cleanupTimer.unref();
 
     // Register shutdown handler
     this.registerShutdownHandlers();

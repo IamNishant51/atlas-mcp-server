@@ -15,8 +15,8 @@ export async function project(files: Record<string, string> = {}): Promise<strin
   return dir;
 }
 
-/** Start the server from source and connect to it, optionally offering sampling */
-export async function connect(options: { sampling?: (prompt: string) => string; env?: Record<string, string> } = {}) {
+/** Start the server, from source unless given a file, and connect to it, optionally offering sampling */
+export async function connect(options: { sampling?: (prompt: string) => string; env?: Record<string, string>; server?: string; cwd?: string } = {}) {
   const { sampling } = options;
   const client = new Client({ name: 'test', version: '1' }, { capabilities: sampling ? { sampling: {} } : {} });
   if (sampling) {
@@ -27,7 +27,8 @@ export async function connect(options: { sampling?: (prompt: string) => string; 
   }
   await client.connect(new StdioClientTransport({
     command: process.execPath,
-    args: ['--import', 'tsx', resolve('src/mcp.ts')],
+    args: options.server ? [options.server] : ['--import', 'tsx', resolve('src/mcp.ts')],
+    cwd: options.cwd,
     // Nothing listens on this port, so a local Ollama cannot affect the tests
     env: { PATH: process.env['PATH']!, OLLAMA_BASE_URL: 'http://127.0.0.1:9', ...options.env },
     stderr: 'ignore',

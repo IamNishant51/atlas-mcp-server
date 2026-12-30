@@ -20,8 +20,8 @@
  */
 
 import { Ollama } from 'ollama';
-import OpenAI from 'openai';
-import Anthropic from '@anthropic-ai/sdk';
+import type OpenAI from 'openai';
+import type Anthropic from '@anthropic-ai/sdk';
 import { 
   logger, 
   retry, 
@@ -313,23 +313,26 @@ class OllamaProvider extends LLMProvider {
 
 class OpenAIProvider extends LLMProvider {
   readonly type: ProviderType = 'openai';
-  private client: OpenAI;
+  private client?: Promise<OpenAI>;
   private readonly _model: string;
   private readonly maxRetries: number;
   private readonly timeoutMs: number;
 
-  constructor(config: ProviderConfig) {
+  constructor(private readonly config: ProviderConfig) {
     super();
     this._model = config.openaiModel ?? 'gpt-5.2-codex';
     this.maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES;
     this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    
-    this.client = new OpenAI({
-      apiKey: config.openaiApiKey,
-      baseURL: config.openaiBaseUrl,
+  }
+
+  /** The SDK is loaded on first use, so it costs nothing when OpenAI isn't configured */
+  private getClient(): Promise<OpenAI> {
+    return this.client ??= import('openai').then(({ default: Client }) => new Client({
+      apiKey: this.config.openaiApiKey,
+      baseURL: this.config.openaiBaseUrl,
       maxRetries: this.maxRetries,
       timeout: this.timeoutMs,
-    });
+    }));
   }
 
   get model(): string {
@@ -345,7 +348,7 @@ class OpenAIProvider extends LLMProvider {
     
     try {
       // Quick test with minimal tokens
-      await this.client.chat.completions.create({
+      await (await this.getClient()).chat.completions.create({
         model: this._model,
         messages: [{ role: 'user', content: 'hi' }],
         max_tokens: 5,
@@ -369,7 +372,7 @@ class OpenAIProvider extends LLMProvider {
       }
       messages.push({ role: 'user', content: prompt });
 
-      const response = await this.client.chat.completions.create({
+      const response = await (await this.getClient()).chat.completions.create({
         model: this._model,
         messages,
         temperature: options.temperature ?? 0.7,
@@ -406,21 +409,24 @@ class OpenAIProvider extends LLMProvider {
 
 class AnthropicProvider extends LLMProvider {
   readonly type: ProviderType = 'anthropic';
-  private client: Anthropic;
+  private client?: Promise<Anthropic>;
   private readonly _model: string;
   private readonly maxRetries: number;
   private readonly timeoutMs: number;
 
-  constructor(config: ProviderConfig) {
+  constructor(private readonly config: ProviderConfig) {
     super();
     this._model = config.anthropicModel ?? 'claude-3-5-sonnet-20241022';
     this.maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES;
     this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    
-    this.client = new Anthropic({
-      apiKey: config.anthropicApiKey,
+  }
+
+  /** The SDK is loaded on first use, so it costs nothing when Anthropic isn't configured */
+  private getClient(): Promise<Anthropic> {
+    return this.client ??= import('@anthropic-ai/sdk').then(({ default: Client }) => new Client({
+      apiKey: this.config.anthropicApiKey,
       maxRetries: this.maxRetries,
-    });
+    }));
   }
 
   get model(): string {
@@ -435,7 +441,7 @@ class AnthropicProvider extends LLMProvider {
     }
     
     try {
-      await this.client.messages.create({
+      await (await this.getClient()).messages.create({
         model: this._model,
         max_tokens: 10,
         messages: [{ role: 'user', content: 'hi' }],
@@ -453,7 +459,7 @@ class AnthropicProvider extends LLMProvider {
     const startTime = performance.now();
 
     return this.circuitBreaker.execute(async () => {
-      const response = await this.client.messages.create({
+      const response = await (await this.getClient()).messages.create({
         model: this._model,
         max_tokens: options.maxTokens ?? 2048,
         system: options.systemPrompt,

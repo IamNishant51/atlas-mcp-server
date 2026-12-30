@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 /**
  * Atlas Server - Fastify HTTP Server
  * 
@@ -10,9 +11,10 @@
  * - Structured logging
  */
 
-import 'dotenv/config';
+import './env.js';
 import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import cors from '@fastify/cors';
+import pretty from 'pino-pretty';
 import type { PipelineRequest, ServerConfig } from './types.js';
 import { PipelineRequestSchema, createSessionId } from './types.js';
 import { executePipeline, executeLightPipeline, validateRequest, getPipelineStatus } from './pipeline.js';
@@ -52,14 +54,11 @@ export async function createServer(config: Partial<ServerConfig> = {}): Promise<
   const server = Fastify({
     logger: {
       level: serverConfig.logLevel,
-      transport: {
-        target: 'pino-pretty',
-        options: {
-          colorize: true,
-          translateTime: 'SYS:standard',
-          ignore: 'pid,hostname',
-        },
-      },
+      stream: pretty({
+        colorize: true,
+        translateTime: 'SYS:standard',
+        ignore: 'pid,hostname',
+      }),
     },
     requestIdHeader: 'x-request-id',
     genReqId: () => generateId(),
